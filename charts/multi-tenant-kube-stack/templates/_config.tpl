@@ -139,6 +139,10 @@ target allocator has a receiver to populate.
 {{- $config = (include "opentelemetry-kube-stack.collector.applyPlatformMetricsConfig" (dict "collector" $collector "exporters" .platformExporters "tenantNamespaceRegex" (include "opentelemetry-kube-stack.tenantNamespaceRegex" .)) | fromYaml) -}}
 {{- $_ := set $collector "config" $config }}
 {{- end }}
+{{- if and (dig "presets" "tenantMetrics" "enabled" false .collector) .tenantExporters }}
+{{- $config = (include "opentelemetry-kube-stack.collector.applyTenantMetricsConfig" (dict "collector" $collector "exporters" .tenantExporters "tenantHeader" .tenantHeader "tenantNamespaceSelector" .tenantNamespaceSelector "tenantNamespaceRegex" (include "opentelemetry-kube-stack.tenantNamespaceRegex" .)) | fromYaml) -}}
+{{- $_ := set $collector "config" $config }}
+{{- end }}
 {{- $effectiveResourceAttributes := mustMergeOverwrite (deepCopy (.resourceAttributes | default dict)) ($collector.resourceAttributes | default dict) }}
 {{- if $effectiveResourceAttributes }}
 {{- $action := $collector.resourceAttributesAction | default .resourceAttributesAction | default "upsert" }}

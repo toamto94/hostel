@@ -17,4 +17,4 @@ clean `main`:
 hack/sync-upstream.sh <upstream-chart-version>
 ```
 
-Platform (non-tenant) metrics export is implemented; tenant routing is not yet.
+Metrics are routed to platform and tenant backends (tenant ID as a request header); logs are not done yet.

@@ -1382,6 +1382,16 @@
                 }
               }
             },
+            "tenantMetrics": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "description": "Adds a `metrics/tenant` pipeline exporting tenant-namespace metrics to `tenantExporters` with the tenant ID in `tenantHeader`.",
+                  "type": "boolean"
+                }
+              }
+            },
             "logsCollection": {
               "type": "object",
               "additionalProperties": false,
@@ -4691,6 +4701,39 @@
     },
     "clusterName": {
       "type": "string"
+    },
+    "tenantExporters": {
+      "description": "Exporters for metrics from tenant namespaces. Each request carries one tenant's data and its tenant ID in `tenantHeader`. An empty list disables the tenant pipeline.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "type"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([a-z0-9_-]*[a-z0-9])?$"
+          },
+          "type": {
+            "type": "string",
+            "minLength": 1
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "config": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "tenantHeader": {
+      "description": "Request header carrying the tenant ID.",
+      "type": "string",
+      "minLength": 1
     },
     "tenantNamespaceSelector": {
       "description": "Selects tenant namespaces by name prefix or by a regex that must match the whole name. An empty pattern disables selection.",

@@ -17,7 +17,8 @@ commonLabels: {}
 clusterName: "unknown_k8s_cluster"
 
 # -- Select tenant namespaces by prefix or regex; an empty pattern disables selection.
-# A regex must match the whole namespace name.
+# A regex must match the whole namespace name. The tenant ID is the regex's named group
+# `tenant` (e.g. `hello-(?P<tenant>[0-9]{4})(-.+)?`), otherwise the namespace name.
 tenantNamespaceSelector:
   matchType: prefix
   pattern: ""
@@ -31,6 +32,17 @@ platformExporters: []
 #     type: otlp
 #     endpoint: platform-gateway.monitoring:4317
 #     config: {}  # e.g. tls, headers, sending_queue
+
+# -- Exporters for metrics from tenant namespaces, used by collectors with
+# `presets.tenantMetrics.enabled`. Each request holds one tenant's data and carries its
+# tenant ID in `tenantHeader`; the backend must be multi-tenant. Entries become
+# `<type>/tenant-<name>`; `config.auth` and `config.wal` are not supported.
+tenantExporters: []
+#   - name: mimir
+#     type: otlp_http
+#     endpoint: https://mimir.example.com/otlp
+# -- Request header carrying the tenant ID.
+tenantHeader: X-Scope-OrgID
 
 # -- Default resource attributes applied to every collector pipeline (as a
 # `resource/global` processor) and merged into the Instrumentation CR's
@@ -164,11 +176,10 @@ defaultCRConfig:
 
   # Image details for the collector
   image:
-    # -- If you want to use the core image `otel/opentelemetry-collector`, you also need to change `command.name` value to `otelcol`.
-    repository: otel/opentelemetry-collector-k8s
+    # -- Contrib distribution: tenant routing needs the `partitioning` processor (>= 0.164).
+    repository: otel/opentelemetry-collector-contrib
     pullPolicy: IfNotPresent
-    # -- By default, the version set for the collector will match the version of the operator being run.
-    tag: ""
+    tag: "0.167.0"
     # -- When digest is set to a non-empty value, images will be pulled by digest (regardless of tag value).
     digest: ""
 
@@ -516,6 +527,9 @@ defaultCRConfig:
     # -- Adds a `metrics/platform` pipeline exporting non-tenant metrics to `platformExporters`.
     platformMetrics:
       enabled: false
+    # -- Adds a `metrics/tenant` pipeline exporting tenant metrics to `tenantExporters`.
+    tenantMetrics:
+      enabled: false
     # -- Configures the collector to collect logs.
     # Adds the file_log receiver to the logs pipeline
     # and adds the necessary volumes and volume mounts.
@@ -749,6 +763,8 @@ collectors:
     scrape_configs_file: ""
     presets:
       platformMetrics:
+        enabled: true
+      tenantMetrics:
         enabled: true
       logsCollection:
         enabled: true

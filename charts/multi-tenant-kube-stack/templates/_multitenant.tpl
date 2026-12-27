@@ -27,6 +27,39 @@ Prefixes are quoted and anchored at the start; regexes must match the whole name
 {{- end }}
 
 {{/*
+Escapes a regex for use inside a double-quoted OTTL string literal.
+*/}}
+{{- define "opentelemetry-kube-stack.ottlString" -}}
+{{- . | replace "\\" "\\\\" | replace "\"" "\\\"" }}
+{{- end }}
+
+{{/*
+Adds `platformExporters` / `tenantExporters` entries to the collector config as
+`<type>/<kind>-<name>` and returns their names as a YAML list. Args: config,
+exporters, kind, valuesKey, extra (config merged into every exporter).
+*/}}
+{{- define "opentelemetry-kube-stack.collector.addExporters" -}}
+{{- $names := list }}
+{{- $all := .config.exporters | default dict }}
+{{- range $i, $exporter := .exporters }}
+{{- $name := required (printf "%s[%d].name is required" $.valuesKey $i) $exporter.name }}
+{{- $type := required (printf "%s[%d].type is required" $.valuesKey $i) $exporter.type }}
+{{- $exporterName := printf "%s/%s-%s" $type $.kind $name }}
+{{- if has $exporterName $names }}
+{{- fail (printf "%s: duplicate exporter '%s'" $.valuesKey $exporterName) }}
+{{- end }}
+{{- $exporterConfig := deepCopy ($exporter.config | default dict) }}
+{{- if $exporter.endpoint }}
+{{- $_ := set $exporterConfig "endpoint" $exporter.endpoint }}
+{{- end }}
+{{- $_ := set $all $exporterName (mustMergeOverwrite $exporterConfig (deepCopy ($.extra | default dict))) }}
+{{- $names = append $names $exporterName }}
+{{- end }}
+{{- $_ := set .config "exporters" $all }}
+{{- $names | toYaml }}
+{{- end }}
+
+{{/*
 Adds a `metrics/platform` pipeline that reuses the metrics pipeline's receivers and
 processors, drops data points from tenant namespaces, and exports to all platform exporters.
 */}}
@@ -39,25 +72,9 @@ processors, drops data points from tenant namespaces, and exports to all platfor
 {{- if not .tenantNamespaceRegex }}
 {{- fail "platformExporters requires tenantNamespaceSelector.pattern; without it tenant metrics would be exported to the platform backend" }}
 {{- end }}
-{{- $exporterNames := list }}
-{{- $exporters := $config.exporters | default dict }}
-{{- range $i, $exporter := .exporters }}
-{{- $name := required (printf "platformExporters[%d].name is required" $i) $exporter.name }}
-{{- $type := required (printf "platformExporters[%d].type is required" $i) $exporter.type }}
-{{- $exporterName := printf "%s/platform-%s" $type $name }}
-{{- if has $exporterName $exporterNames }}
-{{- fail (printf "platformExporters: duplicate exporter '%s'" $exporterName) }}
-{{- end }}
-{{- $exporterConfig := deepCopy ($exporter.config | default dict) }}
-{{- if $exporter.endpoint }}
-{{- $_ := set $exporterConfig "endpoint" $exporter.endpoint }}
-{{- end }}
-{{- $_ := set $exporters $exporterName $exporterConfig }}
-{{- $exporterNames = append $exporterNames $exporterName }}
-{{- end }}
-{{- $_ := set $config "exporters" $exporters }}
+{{- $exporterNames := include "opentelemetry-kube-stack.collector.addExporters" (dict "config" $config "exporters" .exporters "kind" "platform" "valuesKey" "platformExporters") | fromYamlArray }}
 {{- $processors := list }}
-{{- $ottlRegex := .tenantNamespaceRegex | replace "\\" "\\\\" | replace "\"" "\\\"" }}
+{{- $ottlRegex := include "opentelemetry-kube-stack.ottlString" .tenantNamespaceRegex }}
 {{- $condition := printf "IsMatch(resource.attributes[\"k8s.namespace.name\"], \"%s\") or IsMatch(datapoint.attributes[\"namespace\"], \"%s\")" $ottlRegex $ottlRegex }}
 {{- $_ := set $config "processors" (mustMergeOverwrite ($config.processors | default dict) (dict "filter/platform" (dict "error_mode" "ignore" "metric_conditions" (list (dict "conditions" (list $condition)))))) }}
 {{- $inserted := false }}
@@ -72,6 +89,79 @@ processors, drops data points from tenant namespaces, and exports to all platfor
 {{- $processors = append $processors "filter/platform" }}
 {{- end }}
 {{- $_ := set $config.service.pipelines "metrics/platform" (dict "receivers" (deepCopy $metrics.receivers) "processors" $processors "exporters" $exporterNames) }}
+{{- $config | toYaml }}
+{{- end }}
+
+{{/*
+Adds a `metrics/tenant` pipeline that reuses the metrics pipeline's receivers and
+processors, keeps only data points from tenant namespaces, and sends each tenant's
+data in separate requests carrying the tenant ID in `tenantHeader`.
+
+Tenant ID: the named group `tenant` of a regex selector, otherwise the namespace
+name. The Kubernetes-attributed resource namespace takes precedence over the data
+point `namespace` label, so data points cannot be routed into another tenant.
+Any inbound `tenant.id` attribute is discarded.
+*/}}
+{{- define "opentelemetry-kube-stack.collector.applyTenantMetricsConfig" -}}
+{{- $config := .collector.config }}
+{{- $metrics := dig "service" "pipelines" "metrics" dict $config }}
+{{- if not $metrics.receivers }}
+{{- fail "presets.tenantMetrics requires a 'metrics' pipeline with receivers" }}
+{{- end }}
+{{- if not .tenantNamespaceRegex }}
+{{- fail "tenantExporters requires tenantNamespaceSelector.pattern" }}
+{{- end }}
+{{- $header := required "tenantHeader is required" .tenantHeader }}
+{{- range $i, $exporter := .exporters }}
+{{- if (dig "config" "auth" false $exporter) }}
+{{- fail (printf "tenantExporters[%d].config.auth is not supported: the tenant header uses the exporter's auth extension; set static headers via config.headers" $i) }}
+{{- end }}
+{{- if (dig "config" "wal" false $exporter) }}
+{{- fail (printf "tenantExporters[%d].config.wal is not supported: the WAL drops the request metadata that carries the tenant ID" $i) }}
+{{- end }}
+{{- end }}
+{{- $extension := "headers_setter/tenant" }}
+{{- $extra := dict "auth" (dict "authenticator" $extension) }}
+{{- $exporterNames := include "opentelemetry-kube-stack.collector.addExporters" (dict "config" $config "exporters" .exporters "kind" "tenant" "valuesKey" "tenantExporters" "extra" $extra) | fromYamlArray }}
+{{- range $name := $exporterNames }}
+{{- $exporterConfig := index $config.exporters $name }}
+{{- if (dig "sending_queue" "batch" false $exporterConfig) }}
+{{- $_ := set $exporterConfig.sending_queue.batch "partition" (mustMergeOverwrite (dig "sending_queue" "batch" "partition" dict $exporterConfig) (dict "metadata_keys" (list "tenant_id"))) }}
+{{- end }}
+{{- end }}
+{{- $_ := set $config "extensions" (mustMergeOverwrite ($config.extensions | default dict) (dict $extension (dict "headers" (list (dict "action" "upsert" "key" $header "from_context" "tenant_id"))))) }}
+{{- $_ := set $config.service "extensions" (append ($config.service.extensions | default list) $extension | uniq) }}
+{{- $ottlRegex := include "opentelemetry-kube-stack.ottlString" .tenantNamespaceRegex }}
+{{- $hasGroup := and (eq (dig "matchType" "prefix" .tenantNamespaceSelector) "regex") (regexMatch `\(\?P?<tenant>` .tenantNamespaceSelector.pattern) }}
+{{- $statements := list "delete_key(datapoint.attributes, \"tenant.id\")" }}
+{{- range $path := list "datapoint.attributes[\"namespace\"]" "resource.attributes[\"k8s.namespace.name\"]" }}
+{{- $id := $path }}
+{{- if $hasGroup }}
+{{- $id = printf "ExtractPatterns(%s, \"%s\")[\"tenant\"]" $path $ottlRegex }}
+{{- end }}
+{{- $statements = append $statements (printf "set(datapoint.attributes[\"tenant.id\"], %s) where IsMatch(%s, \"%s\")" $id $path $ottlRegex) }}
+{{- end }}
+{{- $tenantProcessors := dict
+  "transform/tenant" (dict "error_mode" "ignore" "metric_statements" (list (dict "context" "datapoint" "statements" $statements)))
+  "filter/tenant" (dict "error_mode" "ignore" "metric_conditions" (list (dict "conditions" (list "datapoint.attributes[\"tenant.id\"] == nil"))))
+  "partitioning/tenant" (dict "keys" (dict "tenant_id" "datapoint.attributes[\"tenant.id\"]"))
+  "transform/tenant_cleanup" (dict "error_mode" "ignore" "metric_statements" (list (dict "context" "datapoint" "statements" (list "delete_key(datapoint.attributes, \"tenant.id\")"))))
+}}
+{{- $_ := set $config "processors" (mustMergeOverwrite ($config.processors | default dict) $tenantProcessors) }}
+{{- $processors := list }}
+{{- $inserted := false }}
+{{- range $processor := ($metrics.processors | default list) }}
+{{- if and (not $inserted) (or (eq $processor "batch") (hasPrefix "batch/" $processor)) }}
+{{- $processors = concat $processors (list "transform/tenant" "filter/tenant") }}
+{{- $inserted = true }}
+{{- end }}
+{{- $processors = append $processors $processor }}
+{{- end }}
+{{- if not $inserted }}
+{{- $processors = concat $processors (list "transform/tenant" "filter/tenant") }}
+{{- end }}
+{{- $processors = concat $processors (list "partitioning/tenant" "transform/tenant_cleanup") }}
+{{- $_ := set $config.service.pipelines "metrics/tenant" (dict "receivers" (deepCopy $metrics.receivers) "processors" $processors "exporters" $exporterNames) }}
 {{- $config | toYaml }}
 {{- end }}
 
