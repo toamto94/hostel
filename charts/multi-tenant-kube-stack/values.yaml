@@ -17,8 +17,9 @@ commonLabels: {}
 clusterName: "unknown_k8s_cluster"
 
 # -- Select tenant namespaces by prefix or regex; an empty pattern disables selection.
-# A regex must match the whole namespace name. The tenant ID is the regex's named group
-# `tenant` (e.g. `hello-(?P<tenant>[0-9]{4})(-.+)?`), otherwise the namespace name.
+# A regex must match the whole namespace name. Named groups become variables for
+# `tenantHeaders` and `tenantDestinations`, together with `{namespace}` and `{tenant}`
+# (the group `tenant`, otherwise the namespace name).
 tenantNamespaceSelector:
   matchType: prefix
   pattern: ""
@@ -33,16 +34,24 @@ platformExporters: []
 #     endpoint: platform-gateway.monitoring:4317
 #     config: {}  # e.g. tls, headers, sending_queue
 
-# -- Exporters for metrics from tenant namespaces, used by collectors with
-# `presets.tenantMetrics.enabled`. Each request holds one tenant's data and carries its
-# tenant ID in `tenantHeader`; the backend must be multi-tenant. Entries become
-# `<type>/tenant-<name>`; `config.auth` and `config.wal` are not supported.
-tenantExporters: []
-#   - name: mimir
-#     type: otlp_http
-#     endpoint: https://mimir.example.com/otlp
-# -- Request header carrying the tenant ID.
-tenantHeader: X-Scope-OrgID
+# -- Request headers for tenant data, as templates over the tenant variables. Each
+# request holds data with a single set of header values.
+tenantHeaders:
+  X-Scope-OrgID: "{tenant}"
+
+# -- Destinations for metrics from tenant namespaces, used by collectors with
+# `presets.tenantMetrics.enabled`. The first entry whose `match` (variable: value or
+# list of values; empty matches all) fits a data point receives it; unmatched tenant
+# data is dropped and counted by the `debug/tenant-unmatched` exporter. Exporters
+# become `<type>/tenant-<destination>-<name>`; with `tenantHeaders`, `config.auth`
+# and `config.wal` are not supported.
+tenantDestinations: []
+#   - name: acc-eu1
+#     match: {env: acc, dc: eu1}
+#     exporters:
+#       - name: mimir
+#         type: otlp_http
+#         endpoint: https://mimir-acc.eu1.example.com/otlp
 
 # -- Default resource attributes applied to every collector pipeline (as a
 # `resource/global` processor) and merged into the Instrumentation CR's
@@ -527,7 +536,7 @@ defaultCRConfig:
     # -- Adds a `metrics/platform` pipeline exporting non-tenant metrics to `platformExporters`.
     platformMetrics:
       enabled: false
-    # -- Adds a `metrics/tenant` pipeline exporting tenant metrics to `tenantExporters`.
+    # -- Adds the tenant metrics pipelines exporting to `tenantDestinations`.
     tenantMetrics:
       enabled: false
     # -- Configures the collector to collect logs.

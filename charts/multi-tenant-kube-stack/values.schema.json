@@ -1387,7 +1387,7 @@
               "additionalProperties": false,
               "properties": {
                 "enabled": {
-                  "description": "Adds a `metrics/tenant` pipeline exporting tenant-namespace metrics to `tenantExporters` with the tenant ID in `tenantHeader`.",
+                  "description": "Adds the tenant metrics pipelines exporting to `tenantDestinations` with `tenantHeaders`.",
                   "type": "boolean"
                 }
               }
@@ -4702,38 +4702,76 @@
     "clusterName": {
       "type": "string"
     },
-    "tenantExporters": {
-      "description": "Exporters for metrics from tenant namespaces. Each request carries one tenant's data and its tenant ID in `tenantHeader`. An empty list disables the tenant pipeline.",
+    "tenantHeaders": {
+      "description": "Request headers for tenant data, as templates over the tenant variables (e.g. \"{tenant}\").",
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "tenantDestinations": {
+      "description": "Destinations for tenant metrics; the first entry whose `match` fits a data point receives it.",
       "type": "array",
       "items": {
         "type": "object",
         "additionalProperties": false,
         "required": [
           "name",
-          "type"
+          "exporters"
         ],
         "properties": {
           "name": {
             "type": "string",
             "pattern": "^[a-z0-9]([a-z0-9_-]*[a-z0-9])?$"
           },
-          "type": {
-            "type": "string",
-            "minLength": 1
+          "match": {
+            "type": "object",
+            "additionalProperties": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1
+                }
+              ]
+            }
           },
-          "endpoint": {
-            "type": "string"
-          },
-          "config": {
-            "type": "object"
+          "exporters": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "name",
+                "type"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9]([a-z0-9_-]*[a-z0-9])?$"
+                },
+                "type": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "endpoint": {
+                  "type": "string"
+                },
+                "config": {
+                  "type": "object"
+                }
+              }
+            }
           }
         }
       }
-    },
-    "tenantHeader": {
-      "description": "Request header carrying the tenant ID.",
-      "type": "string",
-      "minLength": 1
     },
     "tenantNamespaceSelector": {
       "description": "Selects tenant namespaces by name prefix or by a regex that must match the whole name. An empty pattern disables selection.",

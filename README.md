@@ -17,4 +17,4 @@ clean `main`:
 hack/sync-upstream.sh <upstream-chart-version>
 ```
 
-Metrics are routed to platform and tenant backends (tenant ID as a request header); logs are not done yet.
+Metrics are routed to platform and tenant backends; tenant namespaces are described with named regex groups that drive request headers and destinations. Logs are not done yet.

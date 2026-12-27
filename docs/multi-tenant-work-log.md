@@ -5,13 +5,16 @@
 Last updated: 2026-12-27.
 
 **Current phase:** metrics are complete end to end: Prometheus-native sources,
-platform path (`platformExporters`) and runtime-dynamic tenant path
-(`tenantExporters`, tenant ID as request header). Validated with the real
-0.167.0 contrib Collector, not yet in a cluster. Logs are not started.
+platform path (`platformExporters`) and a generic tenant path: named regex
+groups as variables, `tenantHeaders` templates, `tenantDestinations` routing
+(step 1 of the tenant model). Validated with the real 0.167.0 contrib
+Collector, not yet in a cluster. Logs are not started.
 
-**Next action:** design the logs path (platform vs. tenant logs, same tenant
-ID and header approach) and verify everything in a real cluster (operator
-0.162 with collector 0.167). Optional: automated render regression tests. Optional before that: add automated render regression tests so upstream
+**Next action:** design the logs path, reusing the tenant model (variables,
+`tenantHeaders`, `tenantDestinations`), and verify everything in a real cluster
+(operator 0.162 with collector 0.167). Later, optional step 2: a controller as
+dynamic source of `tenantDestinations` (see "Generic tenant model").
+Optional: automated render regression tests. Optional before that: add automated render regression tests so upstream
 syncs are checked without manual renders.
 
 Read this document first when resuming. Update the status, decisions, unresolved
@@ -275,6 +278,34 @@ build):
   running a newer collector than the operator is expected to work but must be
   verified in a cluster.
 
+## Generic tenant model (decided 2026-12-27)
+
+Requirement (Tom): describe the tenant namespace structure generically, e.g.
+`t00010-tom-acc-eu1` where `t00010` drives headers and `acc`/`eu1` drive the
+endpoint, for any user's setup.
+
+Decision, in two steps:
+
+1. **Now (implemented):** named regex groups of `tenantNamespaceSelector`
+   are variables, together with `{namespace}` and `{tenant}`.
+   `tenantHeaders` maps header names to templates over variables (dynamic at
+   runtime, no restarts for new tenants). `tenantDestinations` is a small,
+   static, ordered list matching variable values to exporters (first match
+   wins); unmatched tenant data is dropped and counted. Endpoints cannot be
+   chosen from data inside the Collector, so destinations are enumerated;
+   they scale with environments x datacenters, not with tenants.
+2. **Later, optional:** a controller that discovers namespaces and generates
+   the same `tenantDestinations` dynamically (e.g. from endpoint templates
+   with allowlists), only if endpoints must change at runtime. Compare
+   delivery options first (controller-owned `OpenTelemetryCollector` CR,
+   OpAMP, HTTP confmap sources). A gateway tier with >= 2 replicas, PDB and
+   persistent queues is required; restarts must be tested under load. Not
+   started; scope as a separate component with its own release process.
+
+Context: a common alternative is a controller that serves HTTP config
+fragments and restarts a gateway on change; the design above avoids those
+restarts.
+
 ## Proposed engineering guardrails
 
 These are design criteria to confirm, not implemented guarantees.
@@ -512,3 +543,40 @@ These are design criteria to confirm, not implemented guarantees.
   - Unknown tenants: handled by the backend (e.g. Mimir accepts any tenant ID
     by default); decide whether the backend should restrict tenant IDs.
   - Operator 0.162 managing collector 0.167 not verified in a cluster.
+
+### 2026-12-27 - Generic tenant model, step 1
+
+- Replaced `tenantExporters`/`tenantHeader` (unreleased, no alias) with
+  `tenantHeaders` (header -> template, default `X-Scope-OrgID: "{tenant}"`)
+  and `tenantDestinations` (`name`, `match`, `exporters`).
+- Pipelines: `metrics/tenant` (adds `mt.ns`, `mt.tenant`, `mt.g.<group>`
+  data point attributes; resource namespace wins; inbound `mt.*` removed;
+  filters non-tenant; batches) -> `routing/tenant` connector (datapoint
+  context, first match, `error_mode: ignore`) -> `metrics/tenant-<name>`
+  (`partitioning/tenant` with one key per header, `transform/tenant_cleanup`,
+  exporters `<type>/tenant-<name>-<exporter>` with `headers_setter/tenant`)
+  or `metrics/tenant-unmatched` (`debug/tenant-unmatched`, sampled). Header
+  templates compile to OTTL `Concat`. Exporter `sending_queue.batch` is
+  partitioned by all header keys. Without `tenantHeaders`, no header
+  extension or partitioning is added.
+- Render fails for: unknown variables in headers or `match`, header templates
+  without variables, reserved group name `namespace`, duplicate or invalid
+  destination names, empty exporter lists, `auth`/`wal` with headers.
+- Validation (otelcol-contrib 0.167.0, local): `helm lint`; full rendered
+  config passes `validate`; default render identical to the previous commit.
+  End to end with pattern
+  `(?P<tenant>t[0-9]{5})-.+-(?P<env>[a-z]+)-(?P<dc>[a-z]+)`, headers
+  `X-Scope-OrgID: "{tenant}"` and `X-Env-Dc: "{env}/{dc}"`, destinations
+  `acc-eu1` (`env: acc, dc: eu1`) and `prd` (`env: [prd, prod]`):
+  `t00010-tom-acc-eu1`, `t00010-x-acc-eu1` -> acc-eu1 with `t00010`;
+  `t00020-a-acc-eu1` -> acc-eu1 with `t00020` in separate requests;
+  `t00010-tom-prd-eu2` -> prd with `prd/eu2`; a `t00020-b-prd-eu1` workload
+  labelling `namespace=t00010-tom-acc-eu1` with spoofed `mt.*` -> prd as
+  `t00020`; `t00030-a-tst-eu1` -> unmatched debug exporter only;
+  `kube-system` and node series -> platform only; no `mt.*` attributes
+  exported; no request mixed tenants; no collector errors.
+- Notes: header templates contain braces, so set them in values files (Helm
+  `--set` parses `{x}` as a list). Namespaces that do not fully match the
+  selector are not tenant namespaces and go to the platform backend; keep
+  the selector broad and use destinations plus the unmatched counter to
+  catch unknown environments.
