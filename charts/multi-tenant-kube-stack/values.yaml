@@ -45,13 +45,20 @@ platformExporters:
 tenantHeaders:
   X-Scope-OrgID: "{tenant}"
 
+# -- Request metadata for tenant data (all signals), as templates over the tenant
+# variables, for exporters that read client metadata, e.g. Kafka
+# `logs.topic_from_metadata_key: topic`.
+tenantMetadata: {}
+#   topic: "logs-{tenant}"
+
 # -- Destinations for tenant data, used by collectors with `presets.tenantMetrics` /
 # `presets.tenantLogs`. The first entry whose `match` (variable: value or list of
 # values; empty matches all) fits the data receives it; tenant data without a match,
 # or matching an entry without exporters for its signal, is dropped and counted by
 # the `debug/tenant-unmatched` exporter. Exporters are listed per signal and become
 # `<type>/tenant-<destination>-<signal>-<name>`; with `tenantHeaders`, `config.auth`
-# and `config.wal` are not supported.
+# and `config.wal` are not supported unless the exporter sets `tenantHeaders: false`
+# (required for exporters without HTTP/gRPC auth, e.g. `kafka`).
 tenantDestinations: []
 # Example for the `tenantNamespaceSelector` example: one destination per environment
 # and datacenter, e.g. id001-myns-dev-dc1 -> dev endpoints in dc1.
@@ -75,6 +82,16 @@ tenantDestinations: []
 #     exporters:
 #       metrics: [{name: mimir, type: otlp_http, endpoint: https://mimir-prod.dc2.example.com/otlp}]
 #       logs: [{name: loki, type: otlp_http, endpoint: https://loki-prod.dc2.example.com/otlp}]
+# Example: Kafka with one topic per tenant (with `tenantMetadata.topic` above).
+#   - name: kafka
+#     exporters:
+#       logs:
+#         - name: kafka
+#           type: kafka
+#           tenantHeaders: false
+#           config:
+#             brokers: [kafka.example.com:9092]
+#             logs: {topic_from_metadata_key: topic}
 
 # -- Default resource attributes applied to every collector pipeline (as a
 # `resource/global` processor) and merged into the Instrumentation CR's

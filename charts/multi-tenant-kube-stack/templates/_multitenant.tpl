@@ -36,7 +36,8 @@ Escapes a regex for use inside a double-quoted OTTL string literal.
 {{/*
 Adds platform or tenant destination exporter entries to the collector config as
 `<type>/<kind>-<name>` and returns their names as a YAML list. Args: config,
-exporters, kind, valuesKey, extra (config merged into every exporter).
+exporters, kind, valuesKey, extra (config merged into every exporter that does not
+set `tenantHeaders: false`).
 */}}
 {{- define "opentelemetry-kube-stack.collector.addExporters" -}}
 {{- $names := list }}
@@ -52,7 +53,10 @@ exporters, kind, valuesKey, extra (config merged into every exporter).
 {{- if $exporter.endpoint }}
 {{- $_ := set $exporterConfig "endpoint" $exporter.endpoint }}
 {{- end }}
-{{- $_ := set $all $exporterName (mustMergeOverwrite $exporterConfig (deepCopy ($.extra | default dict))) }}
+{{- if ne (toString (dig "tenantHeaders" true $exporter)) "false" }}
+{{- $exporterConfig = mustMergeOverwrite $exporterConfig (deepCopy ($.extra | default dict)) }}
+{{- end }}
+{{- $_ := set $all $exporterName $exporterConfig }}
 {{- $names = append $names $exporterName }}
 {{- end }}
 {{- $_ := set .config "exporters" $all }}
@@ -142,7 +146,7 @@ collector presets `platformMetrics`, `tenantMetrics`, `platformLogs` and
 {{- end }}
 {{- end }}
 {{- if and (dig "presets" (printf "tenant%s" (title $signal)) "enabled" false $collector) $hasDestinations }}
-{{- $_ := set $collector "config" (include "opentelemetry-kube-stack.collector.applyTenantConfig" (dict "collector" $collector "signal" $signal "destinations" $values.tenantDestinations "headers" $values.tenantHeaders "tenantNamespaceSelector" $values.tenantNamespaceSelector "tenantNamespaceRegex" $regex) | fromYaml) }}
+{{- $_ := set $collector "config" (include "opentelemetry-kube-stack.collector.applyTenantConfig" (dict "collector" $collector "signal" $signal "destinations" $values.tenantDestinations "headers" $values.tenantHeaders "metadata" $values.tenantMetadata "tenantNamespaceSelector" $values.tenantNamespaceSelector "tenantNamespaceRegex" $regex) | fromYaml) }}
 {{- end }}
 {{- end }}
 {{- $collector.config | toYaml }}
@@ -199,16 +203,16 @@ regex selector.
 {{- end }}
 
 {{/*
-Renders a `tenantHeaders` value template such as "{tenant}-{env}" as an OTTL value
-expression over the tenant attributes. Args: template, vars, header, attributes
-(OTTL attributes path, e.g. `log.attributes`).
+Renders a `tenantHeaders` / `tenantMetadata` value template such as "{tenant}-{env}"
+as an OTTL value expression over the tenant attributes. Args: template, vars,
+valuesKey, attributes (OTTL attributes path, e.g. `log.attributes`).
 */}}
-{{- define "opentelemetry-kube-stack.tenantHeaderExpression" -}}
+{{- define "opentelemetry-kube-stack.tenantTemplateExpression" -}}
 {{- $pattern := `\{[A-Za-z_][A-Za-z0-9_]*\}` }}
 {{- $literals := regexSplit $pattern .template -1 }}
 {{- $refs := regexFindAll $pattern .template -1 }}
 {{- if not $refs }}
-{{- fail (printf "tenantHeaders.%s must reference at least one variable, e.g. \"{tenant}\"" .header) }}
+{{- fail (printf "%s must reference at least one variable, e.g. \"{tenant}\"" .valuesKey) }}
 {{- end }}
 {{- $parts := list }}
 {{- range $i, $literal := $literals }}
@@ -218,7 +222,7 @@ expression over the tenant attributes. Args: template, vars, header, attributes
 {{- if lt $i (len $refs) }}
 {{- $name := trimAll "{}" (index $refs $i) }}
 {{- if not (hasKey $.vars $name) }}
-{{- fail (printf "tenantHeaders.%s: unknown variable {%s}; available: %s" $.header $name (keys $.vars | sortAlpha | join ", ")) }}
+{{- fail (printf "%s: unknown variable {%s}; available: %s" $.valuesKey $name (keys $.vars | sortAlpha | join ", ")) }}
 {{- end }}
 {{- $parts = append $parts (printf "%s[\"%s\"]" $.attributes (index $.vars $name)) }}
 {{- end }}
@@ -268,14 +272,24 @@ Inbound `mt.*` attributes are discarded and the attributes are removed before ex
 {{- $routing := printf "routing/tenant-%s" $signal }}
 {{- $unmatched := printf "%s/tenant-unmatched" $signal }}
 
-{{- /* Headers: one partition/metadata key per header, shared across signals. */}}
+{{- /* Request metadata: one partition key per header (internal key) and per
+`tenantMetadata` entry (its own name), shared across signals. */}}
 {{- $headers := .headers | default dict }}
 {{- $partitionKeys := dict }}
 {{- $headerSettings := list }}
 {{- range $i, $header := keys $headers | sortAlpha }}
 {{- $key := printf "tenant_header_%d" $i }}
-{{- $_ := set $partitionKeys $key (include "opentelemetry-kube-stack.tenantHeaderExpression" (dict "template" (index $headers $header) "vars" $vars "header" $header "attributes" $a)) }}
+{{- $_ := set $partitionKeys $key (include "opentelemetry-kube-stack.tenantTemplateExpression" (dict "template" (index $headers $header) "vars" $vars "valuesKey" (printf "tenantHeaders.%s" $header) "attributes" $a)) }}
 {{- $headerSettings = append $headerSettings (dict "action" "upsert" "key" $header "from_context" $key) }}
+{{- end }}
+{{- range $key, $template := (.metadata | default dict) }}
+{{- if not (regexMatch `^[A-Za-z][A-Za-z0-9_.-]*$` $key) }}
+{{- fail (printf "tenantMetadata.%s: keys must match ^[A-Za-z][A-Za-z0-9_.-]*$" $key) }}
+{{- end }}
+{{- if hasPrefix "tenant_header_" $key }}
+{{- fail (printf "tenantMetadata.%s: the prefix 'tenant_header_' is reserved" $key) }}
+{{- end }}
+{{- $_ := set $partitionKeys $key (include "opentelemetry-kube-stack.tenantTemplateExpression" (dict "template" $template "vars" $vars "valuesKey" (printf "tenantMetadata.%s" $key) "attributes" $a)) }}
 {{- end }}
 {{- $metadataKeys := keys $partitionKeys | sortAlpha }}
 
@@ -335,10 +349,11 @@ Inbound `mt.*` attributes are discarded and the attributes are removed before ex
 {{- $exporters := get $destination.exporters $signal | default list }}
 {{- $valuesKey := printf "tenantDestinations[%d].exporters.%s" $i $signal }}
 {{- range $j, $exporter := $exporters }}
-{{- if and $headerSettings (dig "config" "auth" false $exporter) }}
-{{- fail (printf "%s[%d].config.auth is not supported with tenantHeaders: the headers use the exporter's auth extension; set static headers via config.headers" $valuesKey $j) }}
+{{- $usesHeaders := and $headerSettings (ne (toString (dig "tenantHeaders" true $exporter)) "false") }}
+{{- if and $usesHeaders (dig "config" "auth" false $exporter) }}
+{{- fail (printf "%s[%d].config.auth is not supported with tenantHeaders: the headers use the exporter's auth extension; set static headers via config.headers, or set tenantHeaders: false on this exporter" $valuesKey $j) }}
 {{- end }}
-{{- if and $headerSettings (dig "config" "wal" false $exporter) }}
+{{- if and $usesHeaders (dig "config" "wal" false $exporter) }}
 {{- fail (printf "%s[%d].config.wal is not supported with tenantHeaders: the WAL drops the request metadata that carries the headers" $valuesKey $j) }}
 {{- end }}
 {{- end }}

@@ -348,6 +348,15 @@ released):
   shared, so a destination is defined once. Tenant data matching a destination
   without exporters for its signal is dropped and counted (no fall-through).
 - `tenantHeaders` is shared by all signals.
+- `tenantMetadata` (added later the same day): named templates attached to every
+  tenant request as client metadata (partition keys with the user's key
+  names), for exporters that read metadata, e.g. Kafka
+  `logs.topic_from_metadata_key: topic` with `topic: "logs-{tenant}"` (one
+  topic per tenant). Header partition keys stay internal (`tenant_header_<i>`,
+  prefix reserved).
+- Per exporter `tenantHeaders: false`: no `auth.authenticator` is injected,
+  required for exporters whose `auth` is not an extension (Kafka `auth` is
+  SASL/Kerberos; the collector rejects `authenticator` there, verified).
 - Presets `platformLogs` / `tenantLogs` mirror the metrics presets; enabled on
   `daemon` and `logs`.
 
@@ -732,3 +741,24 @@ These are design criteria to confirm, not implemented guarantees.
     `auth` on a log exporter, platform logs without selector.
 - Not tested: Kubernetes events and `k8s_attributes` (need an API server),
   file permissions in a real node.
+
+### 2026-12-27 - Exporter-agnostic tenant metadata (Kafka topic per tenant)
+
+- Question (Tom): does the design work for non-Loki backends, e.g. Kafka with
+  a topic per tenant? Finding: routing is exporter-agnostic, but the chart
+  injected `auth.authenticator` into every tenant exporter (invalid for Kafka)
+  and tenant metadata only existed as internal header keys.
+- Implemented `tenantMetadata` and per-exporter `tenantHeaders: false`
+  (`_multitenant.tpl`, `collector.yaml` merged context, `values.yaml`,
+  `values.schema.json`).
+- Validation: `helm lint`; rendered configs pass `otelcol-contrib 0.167.0
+  validate`. End to end with the 0.167.0 binary, an in-process Kafka broker
+  (franz-go `kfake`) and an HTTP capture server: topics `logs-id001` (2 lines)
+  and `logs-id002` (1 line) received exactly their tenant's logs; the HTTP
+  exporter in the same destination got per-tenant requests with
+  `X-Scope-OrgID` and no `topic` header; the prod namespace without
+  destination reached neither. Render errors: Kafka with SASL `auth` and no
+  opt-out (message suggests `tenantHeaders: false`), reserved
+  `tenant_header_` prefix, unknown variable, invalid key (schema).
+- Not covered: topic creation and ACLs are the Kafka operator's job; a WAL
+  would also drop the metadata (only checked for header users).

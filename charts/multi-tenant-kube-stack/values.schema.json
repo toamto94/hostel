@@ -4790,6 +4790,10 @@
                     },
                     "config": {
                       "type": "object"
+                    },
+                    "tenantHeaders": {
+                      "description": "Set to false to not attach `tenantHeaders` (no `auth` extension), e.g. for `kafka`.",
+                      "type": "boolean"
                     }
                   }
                 }
@@ -4817,6 +4821,10 @@
                     },
                     "config": {
                       "type": "object"
+                    },
+                    "tenantHeaders": {
+                      "description": "Set to false to not attach `tenantHeaders` (no `auth` extension), e.g. for `kafka`.",
+                      "type": "boolean"
                     }
                   }
                 }
@@ -4824,6 +4832,17 @@
             }
           }
         }
+      }
+    },
+    "tenantMetadata": {
+      "description": "Request metadata for tenant data, as templates over the tenant variables (e.g. \"logs-{tenant}\").",
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
       }
     },
     "tenantNamespaceSelector": {
