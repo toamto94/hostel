@@ -1647,6 +1647,30 @@
                       "type": "string"
                     }
                   }
+                },
+                "kubelet": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Scrapes the local kubelet's own /metrics endpoint. Adds a `prometheus/kubelet` receiver. Requires `mode: daemonset`.",
+                  "properties": {
+                    "enabled": {"type": "boolean"},
+                    "port": {"type": "integer"},
+                    "scrapeInterval": {"type": "string"},
+                    "scrapeTimeout": {"type": "string"}
+                  }
+                },
+                "kubeStateMetrics": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Scrapes kube-state-metrics from the collector on its node only. Adds a `prometheus/kube_state_metrics` receiver. Requires `mode: daemonset`. Empty `namespace` and `labelSelector` target the kube-state-metrics installed by this chart.",
+                  "properties": {
+                    "enabled": {"type": "boolean"},
+                    "namespace": {"type": "string"},
+                    "labelSelector": {"type": "string"},
+                    "portName": {"type": "string"},
+                    "scrapeInterval": {"type": "string"},
+                    "scrapeTimeout": {"type": "string"}
+                  }
                 }
               }
             },

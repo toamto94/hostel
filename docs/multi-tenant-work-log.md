@@ -4,8 +4,10 @@
 
 Last updated: 2026-12-27.
 
-**Current phase:** platform (non-tenant) metrics path implemented and validated
-with the real 0.162 Collector. Tenant metrics routing and logs are not started.
+**Current phase:** platform (non-tenant) metrics path implemented, with
+Prometheus-native infrastructure sources (kube-state-metrics, node-exporter,
+kubelet, cAdvisor, annotated pods). Validated with the real 0.162 Collector,
+not yet in a cluster. Tenant metrics routing and logs are not started.
 
 **Next action:** design the tenant metrics path, the counterpart of
 `metrics/platform`. First decide how a tenant namespace maps to a tenant ID and
@@ -18,6 +20,12 @@ Read this document first when resuming. Update the status, decisions, unresolved
 questions, and next action at each meaningful milestone and before a break.
 Record completed work with file paths and actual validation outcomes. Do not
 record credentials or raw tenant telemetry here.
+
+## Guiding principle
+
+Treat this as a fresh, standalone open source project. Base design decisions
+on current best practices and upstream evidence, not on existing internal
+setups or how things were done before.
 
 ## Chart identity and upstream sync
 
@@ -198,8 +206,7 @@ component support still need to be verified.
   tenant workloads (KSM, cAdvisor, kubelet, cluster metrics). Platform
   visibility into tenant pod health and capacity must therefore come from
   the tenant backends or a later explicit exception.
-- **Recommendation (pending Tom's decision), best practice, no legacy
-  constraints**: Prometheus-native infrastructure sources (kube-state-metrics,
+- **Decided and implemented (Tom, 2026-12-27)**: Prometheus-native infrastructure sources (kube-state-metrics,
   node-exporter, kubelet/cAdvisor) collected by the OTel Collector; disable
   `clusterMetrics`, `hostMetrics`, `kubeletMetrics`. Evidence from local
   contrib checkout (2026-12-14): `kubeletstats`/`hostmetrics` names are being
@@ -209,8 +216,7 @@ component support still need to be verified.
   connector supports `datapoint` context, so per-tenant routing works with
   Prometheus-style per-series namespaces. Revisit OTel-native once the K8s
   semantic conventions are stable.
-- **Open decision**: choose Prometheus-native (KSM + node-exporter) or OTel-native
-  (`clusterMetrics` + `hostMetrics`) sources to avoid duplicate data.
+- Superseded findings above describe the upstream defaults before this change.
 
 ## Proposed engineering guardrails
 
@@ -355,3 +361,50 @@ These are design criteria to confirm, not implemented guarantees.
 - Maintainer set to Tom. The sync script now also preserves `maintainers`;
   verified that a no-op sync reproduces `Chart.yaml` exactly and a 0.29.0 sync
   changes only the `upstream-version` annotation.
+
+### 2026-12-27 - Prometheus-native infrastructure metrics
+
+- Daemon collector now uses `presets.prometheus.*` instead of
+  `daemon_scrape_configs.yaml` (`scrape_configs_file: ""`): `nodeExporter`,
+  `cadvisor`, `podAnnotations` (upstream presets) plus two fork presets in
+  `templates/_multitenant.tpl`:
+  - `kubelet`: kubelet `/metrics` (e.g. `kubelet_volume_stats_*`, replacing
+    what `kubeletMetrics` provided); adds `metrics_path="/metrics"` so its `up`
+    series does not collide with the cAdvisor job (same job and instance).
+  - `kubeStateMetrics`: pod discovery restricted to the KSM namespace, the
+    local node, and the chart's KSM labels, so it is scraped exactly once
+    without a target allocator and tenant pods cannot impersonate it.
+    `honor_labels: true` keeps KSM's object `namespace` label.
+- Disabled `kubeletMetrics`, `hostMetrics`, `clusterMetrics` on the daemon.
+- `kubeStateMetrics.enabled` and `nodeExporter.enabled` default to `true`;
+  their ServiceMonitors are disabled. KSM `collectors` exclude secrets,
+  configmaps, leases, CSRs and webhook configurations, so KSM has no Secret
+  RBAC. Note: this list replaces the subchart default and must be reviewed when
+  the KSM subchart is upgraded.
+- Using an existing cluster KSM/node-exporter: disable the subchart and set
+  `presets.prometheus.kubeStateMetrics.namespace` / `labelSelector` (and
+  `nodeExporter.port` if needed).
+- Hook points in upstream files: one call in `_config.tpl`, the
+  `kubeStateMetricsNamespace` argument in `collector.yaml`, preset defaults in
+  `values.yaml`, and two schema entries.
+- Validation:
+  - `helm lint` passes; default render has KSM and node-exporter without
+    ServiceMonitors and without `k8s_cluster`, `hostmetrics`, `kubeletstats`.
+  - `metrics/platform` includes all five Prometheus receivers.
+  - `otelcol-contrib` 0.162.0 `validate`: full config parses; with only the
+    Kubernetes-API-dependent upstream components removed (`k8s_api` detector,
+    `k8s_attributes`, `k8s_objects`, leader elector) the pipelines build.
+  - Functional run on 0.162.0: fake KSM output scraped with
+    `honor_labels: true` through the rendered `filter/platform`: `hello-team`
+    series dropped, `kube-system` series kept with KSM's own namespace even
+    when the target carried a conflicting `namespace` label, node series kept.
+  - Non-daemonset collector with the new presets fails with a clear error;
+    disabling both subcharts renders.
+- Known gaps (not addressed):
+  - Upstream `cadvisor` preset has no `metrics_path` label, so
+    kubernetes-mixin cAdvisor queries (`metrics_path="/metrics/cadvisor"`)
+    need adjusting or a fork change.
+  - Kubelet scrapes use `insecure_skip_verify: true` (upstream pattern).
+  - The upstream collector ClusterRole grants read on Secrets; review for
+    least privilege.
+- Not validated in a real cluster.

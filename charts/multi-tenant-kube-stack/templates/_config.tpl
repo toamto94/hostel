@@ -117,6 +117,8 @@ target allocator has a receiver to populate.
 {{- $config = (include "opentelemetry-kube-stack.collector.applyPrometheusScrapeConfig" (dict "collector" $collector "configTemplate" "opentelemetry-kube-stack.collector.prometheusPodAnnotationsConfig" "receiverName" "prometheus/pod_annotations") | fromYaml) -}}
 {{- $_ := set $collector "config" $config }}
 {{- end }}
+{{- $config = (include "opentelemetry-kube-stack.collector.applyMultiTenantPrometheusPresets" . | fromYaml) }}
+{{- $_ := set $collector "config" $config }}
 {{- if (dig "presets" "kubernetesEvents" "enabled" false .collector) }}
 {{- $config = (include "opentelemetry-kube-stack.collector.applyKubernetesEventsConfig" (dict "collector" $collector "namespace" .namespace) | fromYaml) -}}
 {{- $_ := set $collector "config" $config }}

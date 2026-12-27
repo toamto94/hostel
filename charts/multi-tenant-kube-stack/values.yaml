@@ -692,6 +692,21 @@ defaultCRConfig:
         scrapeInterval: 30s
         # -- Scrape timeout, as a duration string accepted by Prometheus.
         scrapeTimeout: 10s
+      # -- Scrapes the local kubelet's own `/metrics` (e.g. `kubelet_volume_stats_*`).
+      kubelet:
+        enabled: false
+        port: 10250
+        scrapeInterval: 30s
+        scrapeTimeout: 10s
+      # -- Scrapes kube-state-metrics from the collector on its node only. Empty `namespace`
+      # and `labelSelector` target the kube-state-metrics installed by this chart.
+      kubeStateMetrics:
+        enabled: false
+        namespace: ""
+        labelSelector: ""
+        portName: http
+        scrapeInterval: 30s
+        scrapeTimeout: 10s
     resourceDetection:
       env:
         enabled: false
@@ -729,28 +744,35 @@ collectors:
     suffix: daemon
     mode: daemonset
     enabled: true
-    # -- A scrape config file loaded into the daemon collector's prometheus receiver. The
-    # default `daemon_scrape_configs.yaml` scrapes node-exporter on the same host, kubelet
-    # cAdvisor metrics, and pods on the same node carrying `prometheus.io/scrape=true`.
-    #
-    # Mutually exclusive with `presets.prometheus.*` (set `scrape_configs_file: ""` to
-    # use those presets instead).
-    scrape_configs_file: "daemon_scrape_configs.yaml"
+    # -- A scrape config file loaded into the daemon collector's prometheus receiver.
+    # Mutually exclusive with `presets.prometheus.*`, which this chart uses by default.
+    scrape_configs_file: ""
     presets:
       platformMetrics:
         enabled: true
       logsCollection:
         enabled: true
       kubeletMetrics:
-        enabled: true
+        enabled: false
       hostMetrics:
-        enabled: true
+        enabled: false
       kubernetesAttributes:
         enabled: true
       kubernetesEvents:
         enabled: true
       clusterMetrics:
-        enabled: true
+        enabled: false
+      prometheus:
+        nodeExporter:
+          enabled: true
+        cadvisor:
+          enabled: true
+        kubelet:
+          enabled: true
+        kubeStateMetrics:
+          enabled: true
+        podAnnotations:
+          enabled: true
       annotationDiscovery:
         logs:
           enabled: false
@@ -1868,7 +1890,7 @@ kubeProxy:
 # -- Controls whether the kube-state-metrics chart should be created.
 # This block matches the configuration for the kube-prometheus-stack chart for compatibility.
 kubeStateMetrics:
-  enabled: false
+  enabled: true
 
 # -- Configuration for kube-state-metrics subchart
 # The Kube-State-Metrics agent collects cluster-level metrics
@@ -1880,9 +1902,35 @@ kube-state-metrics:
   rbac:
     create: true
   releaseLabel: true
+  # Excludes secrets, configmaps, leases, CSRs and webhook configurations: rarely
+  # useful, high cardinality, and kube-state-metrics no longer needs to read Secrets.
+  collectors:
+    - cronjobs
+    - daemonsets
+    - deployments
+    - endpoints
+    - horizontalpodautoscalers
+    - ingresses
+    - jobs
+    - limitranges
+    - namespaces
+    - networkpolicies
+    - nodes
+    - persistentvolumeclaims
+    - persistentvolumes
+    - poddisruptionbudgets
+    - pods
+    - replicasets
+    - replicationcontrollers
+    - resourcequotas
+    - services
+    - statefulsets
+    - storageclasses
+    - volumeattachments
   prometheus:
     monitor:
-      enabled: true
+      # Scraped by the daemon collector (presets.prometheus.kubeStateMetrics).
+      enabled: false
 
       ## Scrape interval. If not set, the Prometheus default scrape interval is used.
       ##
@@ -1945,7 +1993,7 @@ kube-state-metrics:
 # -- Controls whether the prometheus-node-exporter chart should be created.
 # This block matches the configuration for the kube-prometheus-stack chart for compatibility.
 nodeExporter:
-  enabled: false
+  enabled: true
 
 # -- Configuration for prometheus-node-exporter subchart
 # This will install a daemonset that pulls metric data from each node
@@ -1967,7 +2015,8 @@ prometheus-node-exporter:
     portName: http-metrics
   prometheus:
     monitor:
-      enabled: true
+      # Scraped by the daemon collector (presets.prometheus.nodeExporter).
+      enabled: false
 
       jobLabel: jobLabel
 
