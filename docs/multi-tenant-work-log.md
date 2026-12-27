@@ -218,6 +218,43 @@ component support still need to be verified.
   semantic conventions are stable.
 - Superseded findings above describe the upstream defaults before this change.
 
+## Tenant metrics routing: runtime dynamics (analysis 2026-12-27)
+
+Requirement (Tom): adding or deleting a tenant namespace must take effect at
+runtime, without manual reconfiguration.
+
+Evidence (local checkouts, collector-contrib main 2026-12-14):
+
+- Collector config changes always rebuild the whole service: on reload the
+  collector shuts down all components and recreates them
+  (`otelcol/collector.go` `reloadConfiguration`). Operator-managed config
+  changes roll the pods. Either way, every tenant change interrupts all
+  tenants on all nodes and drops in-memory queues.
+- `processor/partitioning` (alpha, contrib distribution since v0.164.0, not in
+  the `k8s` distribution) splits batches by an OTTL expression (including
+  `datapoint` context) into request metadata. With exporter
+  `sending_queue::batch::partition::metadata_keys` and the `headers_setter`
+  extension (`from_context`), a single exporter sends each tenant's data with
+  its own tenant header (e.g. `X-Scope-OrgID`).
+
+Options:
+
+1. **Per-tenant exporters in the agents, config regenerated on namespace
+   change.** Rejected: every change restarts all agents, N exporters and
+   queues per node, does not scale.
+2. **One exporter, tenant as data (recommended default).** Agents attribute a
+   tenant ID from the namespace (name or namespace label via
+   `k8s_attributes`, both picked up at runtime), partition by it, and send to
+   a multi-tenant backend with a per-tenant header. Tenant add/delete needs no
+   config change. Requires a backend with header-based tenancy (Mimir,
+   Cortex, Thanos Receive, Loki, VictoriaMetrics via vmauth) and collector
+   >= 0.164 contrib (or a custom build).
+3. **Distinct per-tenant destinations (different endpoints/credentials).**
+   Agents stay static (option 2 style, sending to an internal gateway); a
+   gateway tier holds the per-tenant exporters, its config generated from a
+   tenant source (controller or GitOps). Tenant changes only roll the
+   gateway; persistent queues (`file_storage`) avoid loss.
+
 ## Proposed engineering guardrails
 
 These are design criteria to confirm, not implemented guarantees.
