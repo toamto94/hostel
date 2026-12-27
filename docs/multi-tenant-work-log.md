@@ -9,11 +9,9 @@ Prometheus-native infrastructure sources (kube-state-metrics, node-exporter,
 kubelet, cAdvisor, annotated pods). Validated with the real 0.162 Collector,
 not yet in a cluster. Tenant metrics routing and logs are not started.
 
-**Next action:** design the tenant metrics path, the counterpart of
-`metrics/platform`. First decide how a tenant namespace maps to a tenant ID and
-backend destination (endpoint per tenant vs. shared endpoint with tenant
-header), and how unmapped tenant namespaces are handled. Then do the same for
-logs. Optional before that: add automated render regression tests so upstream
+**Next action:** implement the tenant metrics path (option 2 in "Tenant
+metrics routing"): decide tenant ID derivation, header name, and the
+collector image upgrade, then build it. Then do the same for logs. Optional before that: add automated render regression tests so upstream
 syncs are checked without manual renders.
 
 Read this document first when resuming. Update the status, decisions, unresolved
@@ -254,6 +252,14 @@ Options:
    gateway tier holds the per-tenant exporters, its config generated from a
    tenant source (controller or GitOps). Tenant changes only roll the
    gateway; persistent queues (`file_storage`) avoid loss.
+
+**Decided (Tom, 2026-12-27): option 2.** One shared multi-tenant backend,
+tenant carried as a header; no per-tenant exporters.
+
+Still to decide before implementing: tenant ID derivation (namespace name,
+regex capture group, or namespace label), header name (default
+`X-Scope-OrgID`), and the collector image upgrade (>= 0.164 contrib, since
+`partitioning` is not in the `k8s` distribution).
 
 ## Proposed engineering guardrails
 
