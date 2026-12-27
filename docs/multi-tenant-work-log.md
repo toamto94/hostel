@@ -11,14 +11,13 @@ generic tenant path: named regex groups as variables, `tenantHeaders`
 templates, `tenantDestinations` with per-signal exporters. Validated with the
 real 0.167.0 contrib Collector, not yet in a cluster.
 
-**Next action:** verify everything in a real cluster (operator 0.162 with
-collector 0.167, RBAC, root log collector, events, KSM/node-exporter). Then
-harden resources: `memory_limiter` and resource requests/limits per collector,
-replace the deprecated `batch` processor (0.167 warns), and avoid the base
-`metrics`/`logs` pipelines processing all data a second time only for `debug`
-(see "Logs path"). Later, optional step 2: a controller as dynamic source of
-`tenantDestinations` (see "Generic tenant model"). Optional: automated render
-regression tests so upstream syncs are checked without manual renders.
+**Next action (agreed order, see "Status assessment"):** 1. automated tests
+(render golden files plus an end-to-end test on kind in CI); 2. real cluster
+test (operator 0.162 with collector 0.167, RBAC, root log collector, events,
+KSM/node-exporter); 3. resource hardening (`memory_limiter` first in every
+pipeline, resource limits, replace deprecated `batch`, drop the redundant base
+pipelines); 4. per-tenant isolation. Later, optional step 2 of the tenant
+model: a controller as dynamic source of `tenantDestinations`.
 
 **Known gaps to decide:** a regex reusing a group name across alternatives
 is accepted but yields wrong (empty) variables; namespaces that do not fully
@@ -371,6 +370,54 @@ export to `debug`, so each item passes the processors three times; no
 `memory_limiter` or resource limits; `batch` processor deprecated in 0.167;
 platform logs keep inbound `mt.*` attributes from OTLP senders (harmless, not
 used for platform routing).
+
+## Status assessment (2026-12-27)
+
+Prototype quality: the design holds, but it is not yet recommendable to others.
+
+Strengths: fail-closed selector checks; tenant attribution from the kubelet log
+path and resource namespace (spoofing tests pass); new tenants need no config
+change or restart; fork logic isolated in `_multitenant.tpl` with a scripted
+upstream sync.
+
+Weaknesses, in priority order:
+
+1. Never run in a cluster; all validation is local.
+2. No automated tests for about 450 lines of template logic that generate
+   the collector config; every check was manual, so upstream syncs and
+   refactors can break routing silently.
+3. Resources: no `memory_limiter` or resource limits; base pipelines process
+   every item a second time only for `debug`; `batch` deprecated in 0.167.
+   A `memory_limiter` cannot be placed first today because the
+   `kubernetesAttributes` preset always puts `k8s_attributes` first; this
+   needs a fork preset that inserts `memory_limiter` first and sets resource
+   limits. One `memory_limiter` config is a single shared instance per
+   process (collector source), so it limits the whole process.
+4. Tenant isolation: tenants routed to the same destination share one
+   exporter queue, so one noisy tenant or slow backend delays the others; no
+   per-tenant rate or cardinality limits.
+5. Security: unverified whether `k8s_attributes` overwrites a
+   `k8s.namespace.name` set by OTLP senders; upstream collector ClusterRole
+   reads Secrets; kubelet scrapes use `insecure_skip_verify`.
+6. Small items: duplicate named groups across regex alternatives (see "Resume
+   here"); no user-facing getting-started documentation.
+
+## Adding processors
+
+- Per collector (main place): define under `collectors.<name>.config.processors`
+  and list it in that collector's base pipeline
+  (`collectors.<name>.config.service.pipelines.<signal>.processors`). The list
+  replaces the default, so write it out in full. The `<signal>/platform` and
+  `<signal>/tenant` pipelines copy the final list and insert their filters
+  before `batch`, so one entry covers all three.
+- The chart changes that list: the `kubernetesAttributes` preset puts
+  `k8s_attributes` first, and `rewriteDeprecatedComponentNames` renames old
+  names (e.g. `resourcedetection/env` -> `resource_detection/env`).
+- `defaultCRConfig.config.processors` makes a definition available to all
+  collectors, but pipeline lists are not merged.
+- Destination pipelines contain only chart processors; there is no extension
+  point there yet. Exporter settings (queue, retry) go in the exporter
+  `config`.
 
 ## Proposed engineering guardrails
 
