@@ -8,8 +8,10 @@ Last updated: 2026-12-27.
 metric sources, container log files (dedicated `logs` daemonset), OTLP and
 Kubernetes events (daemon); platform path (`platformExporters.<signal>`) and a
 generic tenant path: named regex groups as variables, `tenantHeaders`
-templates, `tenantDestinations` with per-signal exporters. Validated with the
-real 0.167.0 contrib Collector, not yet in a cluster.
+templates, `tenantMetadata` for metadata-driven exporters (e.g. Kafka topic
+per tenant), `tenantDestinations` with per-signal exporters and per-exporter
+`tenantHeaders: false`. Validated with the real 0.167.0 contrib Collector
+(see "Local validation recipe"), not yet in a cluster.
 
 **Next action (proposed order, not yet confirmed by Tom; see "Status assessment"):** 1. automated tests
 (render golden files plus an end-to-end test on kind in CI); 2. real cluster
@@ -29,6 +31,32 @@ Read this document first when resuming. Update the status, decisions, unresolved
 questions, and next action at each meaningful milestone and before a break.
 Record completed work with file paths and actual validation outcomes. Do not
 record credentials or raw tenant telemetry here.
+
+## Local validation recipe
+
+Used for all validation so far (no Docker or cluster needed); work in a
+temporary directory and delete it afterwards.
+
+1. `helm lint charts/multi-tenant-kube-stack` and
+   `helm template t charts/multi-tenant-kube-stack -f <values>`; extract
+   `spec.config` of each `OpenTelemetryCollector` (`t-daemon`, `t-logs`).
+2. Download `otelcol-contrib_0.167.0_darwin_<arch>.tar.gz` from
+   `open-telemetry/opentelemetry-collector-releases`.
+3. Replace `/var/run/secrets/kubernetes.io/serviceaccount` with a directory
+   containing stub `token` and `ca.crt`, and `/var/lib/otelcol` with a local
+   directory; set env `OTEL_K8S_NODE_NAME`, `OTEL_K8S_NODE_IP`,
+   `K8S_NODE_NAME`; run `otelcol-contrib validate --config=file:<config>`.
+4. End to end: additionally remove `k8s_attributes`, the `k8s_api` detector,
+   `k8s_objects` and leader elector extensions (they need an API server);
+   point `file_log` at fake `<dir>/<ns>_<pod>_<uid>/<container>/0.log` files
+   (`<RFC3339 time> stdout F <message>`) with `start_at: beginning`; set
+   `encoding: json` on `otlp_http` exporters and capture requests with a small
+   Python HTTP server (gzip-decode the body; check `X-Scope-OrgID`); send
+   OTLP with `curl` to the daemon. For Kafka, run an in-process broker with
+   franz-go `kfake` (`AllowAutoTopicCreation`) and consume all topics.
+5. Use async shells for long-running processes and stop them by shell id;
+   `kill` needs numeric PIDs. Header templates contain braces, so use values
+   files, not `--set`.
 
 ## Guiding principle
 
