@@ -30,7 +30,7 @@ chart. The upstream base is recorded in the `Chart.yaml` annotations.
   `main` merges it. `git diff upstream main` shows the complete fork delta.
 - Update with `hack/sync-upstream.sh <version>` from a clean `main`. It commits
   the release to `upstream`, merges, rebuilds `Chart.yaml` (upstream content
-  plus fork name, version, description, and annotations), and stops only on
+  plus fork name, version, description, maintainers, and annotations), and stops only on
   other conflicts.
 - Rules that keep merges cheap:
   - Put fork logic in `templates/_multitenant.tpl`; upstream files carry only
@@ -316,3 +316,6 @@ These are design criteria to confirm, not implemented guarantees.
 - Commits: `ab48df3` (multi-tenant work), `3021a8c` (relocation merge),
   `c1fdc36` (rename and sync script), plus the follow-up script fixes.
 - Not pushed; the `upstream` branch exists only locally until pushed.
+- Maintainer set to Tom. The sync script now also preserves `maintainers`;
+  verified that a no-op sync reproduces `Chart.yaml` exactly and a 0.29.0 sync
+  changes only the `upstream-version` annotation.
