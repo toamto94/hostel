@@ -11,16 +11,40 @@ with the real 0.162 Collector. Tenant metrics routing and logs are not started.
 `metrics/platform`. First decide how a tenant namespace maps to a tenant ID and
 backend destination (endpoint per tenant vs. shared endpoint with tenant
 header), and how unmapped tenant namespaces are handled. Then do the same for
-logs.
+logs. Optional before that: add automated render regression tests so upstream
+syncs are checked without manual renders.
 
 Read this document first when resuming. Update the status, decisions, unresolved
 questions, and next action at each meaningful milestone and before a break.
 Record completed work with file paths and actual validation outcomes. Do not
 record credentials or raw tenant telemetry here.
 
+## Chart identity and upstream sync
+
+The chart is a fork of upstream `opentelemetry-kube-stack`, renamed to
+`multi-tenant-kube-stack` (`charts/multi-tenant-kube-stack`, own version
+starting at `0.1.0`) so it is not mistaken for, or replaced by, the upstream
+chart. The upstream base is recorded in the `Chart.yaml` annotations.
+
+- Branch `upstream` holds the pristine upstream chart at the same path;
+  `main` merges it. `git diff upstream main` shows the complete fork delta.
+- Update with `hack/sync-upstream.sh <version>` from a clean `main`. It commits
+  the release to `upstream`, merges, rebuilds `Chart.yaml` (upstream content
+  plus fork name, version, description, and annotations), and stops only on
+  other conflicts.
+- Rules that keep merges cheap:
+  - Put fork logic in `templates/_multitenant.tpl`; upstream files carry only
+    call sites (currently 4 lines in `_config.tpl`, 1 line in `collector.yaml`).
+  - Keep the internal `opentelemetry-kube-stack.*` template names.
+  - Never edit files on `upstream` by hand.
+  - Do not edit the generated chart `README.md`; document fork behavior in
+    `values.yaml` comments and this work log.
+- After every sync, re-run the platform metrics render checks (see session
+  history). Automated render regression tests are still missing.
+
 ## Goal and scope
 
-Adapt `charts/opentelemetry-kube-stack` to provide a usable default pipeline:
+Adapt `charts/multi-tenant-kube-stack` to provide a usable default pipeline:
 
 ```text
 Kubernetes container logs and metric sources
@@ -69,7 +93,7 @@ The chart values interface is `tenantNamespaceSelector.matchType` (`prefix` or
 selection, meaning no namespace is a tenant namespace.
 
 Implemented semantics (helper `opentelemetry-kube-stack.tenantNamespaceRegex`
-in `templates/_config.tpl`):
+in `templates/_multitenant.tpl`):
 
 - `prefix`: the value is regex-quoted and anchored at the start (`^hello-`).
 - `regex`: RE2 syntax, wrapped as `^(?:<pattern>)$`, so it must match the
@@ -127,12 +151,12 @@ These are source observations, not evidence of a working deployment.
 
 | Area | Observed baseline | Source |
 | --- | --- | --- |
-| Versions | Chart `0.29.1`, app version `0.162.0`; operator dependency `0.128.0` | `charts/opentelemetry-kube-stack/Chart.yaml` |
-| Collection | Enabled daemonset collector; log, kubelet, host, Kubernetes attributes, events, and cluster metric presets enabled | `charts/opentelemetry-kube-stack/values.yaml`, `collectors.daemon` |
-| Scraping | Default daemon scrape file; presets are an alternative and cannot be enabled alongside a non-empty scrape file | `charts/opentelemetry-kube-stack/values.yaml`, chart README |
-| Export | Default logs, metrics, and traces pipelines reference the `debug` exporter, not tenant backend destinations | `charts/opentelemetry-kube-stack/values.yaml`, `collectors.daemon.config` |
-| Configuration | Collector CRs merge configuration and apply presets during rendering | `charts/opentelemetry-kube-stack/templates/collector.yaml`, `templates/_config.tpl` |
-| Documentation | Chart README is generated; chart prose belongs in `README.md.gotmpl`, value descriptions in `values.yaml` | `charts/opentelemetry-kube-stack/README.md` |
+| Versions | Chart `0.29.1`, app version `0.162.0`; operator dependency `0.128.0` | `charts/multi-tenant-kube-stack/Chart.yaml` |
+| Collection | Enabled daemonset collector; log, kubelet, host, Kubernetes attributes, events, and cluster metric presets enabled | `charts/multi-tenant-kube-stack/values.yaml`, `collectors.daemon` |
+| Scraping | Default daemon scrape file; presets are an alternative and cannot be enabled alongside a non-empty scrape file | `charts/multi-tenant-kube-stack/values.yaml`, chart README |
+| Export | Default logs, metrics, and traces pipelines reference the `debug` exporter, not tenant backend destinations | `charts/multi-tenant-kube-stack/values.yaml`, `collectors.daemon.config` |
+| Configuration | Collector CRs merge configuration and apply presets during rendering | `charts/multi-tenant-kube-stack/templates/collector.yaml`, `templates/_config.tpl` |
+| Documentation | Chart README is generated; chart prose belongs in `README.md.gotmpl`, value descriptions in `values.yaml` | `charts/multi-tenant-kube-stack/README.md` |
 
 The defaults reviewed do not establish a tenant identity contract or tenant
 backend routing. Generated configurations and the exact Collector image's
@@ -217,7 +241,7 @@ These are design criteria to confirm, not implemented guarantees.
 ### 2026-12-27 - Namespace selector values
 
 - Added `tenantNamespaceSelector` to
-  `charts/opentelemetry-kube-stack/values.yaml` with `matchType` (`prefix` or
+  `charts/multi-tenant-kube-stack/values.yaml` with `matchType` (`prefix` or
   `regex`) and an empty-by-default `pattern`.
 - Distinguished namespace classification from tenant identity and routing.
 - The empty pattern disables selection; the chart does not consume this value
@@ -233,7 +257,7 @@ These are design criteria to confirm, not implemented guarantees.
 - Challenged and rejected the `defaultCRConfig` approach (see "Platform metrics
   path"); implemented `platformExporter`, `presets.platformMetrics`, and the
   selector helper instead.
-- Changed: `charts/opentelemetry-kube-stack/values.yaml`, `values.schema.json`,
+- Changed: `charts/multi-tenant-kube-stack/values.yaml`, `values.schema.json`,
   `templates/collector.yaml` (passes `tenantNamespaceSelector` and
   `platformExporter` to the config context), `templates/_config.tpl`.
 - Validation:
@@ -271,3 +295,24 @@ These are design criteria to confirm, not implemented guarantees.
   exporters (otlp + prometheusremotewrite) render with correct names and
   config and are both attached to `metrics/platform`; missing selector,
   duplicate names, and missing `name` fail with actionable errors.
+
+### 2026-12-27 - Chart rename and upstream sync
+
+- Verified the original import (`6980a56`) is byte-identical to upstream
+  `opentelemetry-kube-stack` 0.29.1 from `helm pull`.
+- Created branch `upstream` from it: dropped the redundant packaged `.tgz` and
+  moved the chart to `charts/multi-tenant-kube-stack` (pure rename), then
+  merged into `main`.
+- Renamed the chart to `multi-tenant-kube-stack`, version `0.1.0`, new
+  description, upstream annotations. Moved fork templates from `_config.tpl`
+  to `templates/_multitenant.tpl`.
+- Render with platform values is identical before and after the rename once
+  chart name/version strings are normalized; `helm lint` passes.
+- Added `hack/sync-upstream.sh`. Tested in throwaway clones (0.29.1 is the
+  latest upstream release, so 0.29.0 was used to force real changes):
+  no-op sync exits cleanly; a sync with changes merges, rebuilds `Chart.yaml`,
+  lints, commits, and the platform pipeline still renders; a deliberate
+  conflicting fork edit stops the script with only `values.yaml` listed.
+- Commits: `ab48df3` (multi-tenant work), `3021a8c` (relocation merge),
+  `c1fdc36` (rename and sync script), plus the follow-up script fixes.
+- Not pushed; the `upstream` branch exists only locally until pushed.

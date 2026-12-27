@@ -55,8 +55,13 @@ if git show "$UPSTREAM_BRANCH:$CHART_DIR/Chart.yaml" | grep -q '^annotations:'; 
   exit 1
 fi
 
-MERGE_OK=true
-git merge --no-ff --no-commit "$UPSTREAM_BRANCH" || MERGE_OK=false
+echo "Merging '$UPSTREAM_BRANCH' (a Chart.yaml conflict is expected and resolved automatically)"
+if ! git merge --no-ff --no-commit "$UPSTREAM_BRANCH"; then
+  if ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+    echo "error: merge could not start; inspect 'git status'" >&2
+    exit 1
+  fi
+fi
 
 # Rebuild Chart.yaml: upstream content plus the fork identity from HEAD.
 FORK_CHART=$(git show "HEAD:$CHART_DIR/Chart.yaml")
@@ -82,16 +87,17 @@ annotations:
 EOF
 git add "$CHART_DIR/Chart.yaml"
 
+if ! git rev-parse -q --verify MERGE_HEAD >/dev/null && git diff --cached --quiet; then
+  echo "'$TARGET_BRANCH' is already up to date with $UPSTREAM_CHART $VERSION"
+  exit 0
+fi
+
 CONFLICTS=$(git diff --name-only --diff-filter=U)
 if [ -n "$CONFLICTS" ]; then
   echo
   echo "Merge has conflicts to resolve manually:"
   printf '  %s\n' $CONFLICTS
   echo "Resolve them, run 'helm lint $CHART_DIR', then 'git commit'."
-  exit 1
-fi
-if [ "$MERGE_OK" = false ]; then
-  echo "error: merge failed without conflicts; inspect 'git status'" >&2
   exit 1
 fi
 
