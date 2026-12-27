@@ -11,7 +11,7 @@ generic tenant path: named regex groups as variables, `tenantHeaders`
 templates, `tenantDestinations` with per-signal exporters. Validated with the
 real 0.167.0 contrib Collector, not yet in a cluster.
 
-**Next action (agreed order, see "Status assessment"):** 1. automated tests
+**Next action (proposed order, not yet confirmed by Tom; see "Status assessment"):** 1. automated tests
 (render golden files plus an end-to-end test on kind in CI); 2. real cluster
 test (operator 0.162 with collector 0.167, RBAC, root log collector, events,
 KSM/node-exporter); 3. resource hardening (`memory_limiter` first in every
