@@ -14,8 +14,14 @@ Collector, not yet in a cluster. Logs are not started.
 `tenantHeaders`, `tenantDestinations`), and verify everything in a real cluster
 (operator 0.162 with collector 0.167). Later, optional step 2: a controller as
 dynamic source of `tenantDestinations` (see "Generic tenant model").
-Optional: automated render regression tests. Optional before that: add automated render regression tests so upstream
-syncs are checked without manual renders.
+Optional: automated render regression tests so upstream syncs are checked
+without manual renders.
+
+**Known gaps to decide:** a regex reusing a group name across alternatives
+is accepted but yields wrong (empty) variables; namespaces that do not fully
+match the selector go to the platform backend (a separate guard selector was
+offered, not decided). All commits and the `upstream` branch are local only;
+nothing is pushed to `origin`.
 
 Read this document first when resuming. Update the status, decisions, unresolved
 questions, and next action at each meaningful milestone and before a break.
@@ -175,9 +181,9 @@ component support still need to be verified.
 
 | Decision | What must be established |
 | --- | --- |
-| Namespace selector | Applied to platform metrics; still to apply to tenant metrics and logs |
+| Namespace selector | Applied to platform and tenant metrics; still to apply to logs. Decide: reject or support duplicate group names; optional guard selector for near-miss names |
 | Tenant identity | Namespace ownership model; authoritative mapping; protected metadata; handling of spoofed identity in application telemetry |
-| Destinations | Logs and metrics backend products, protocols, endpoints, and whether isolation uses distinct endpoints, credentials, tenant headers, or a combination |
+| Destinations | Metrics decided: shared backend with tenant headers, endpoints per `tenantDestinations`. Logs still open; platform path not routable by dimensions yet |
 | Unknown identity | Policy for absent, invalid, deleted, or unmapped tenant metadata; no accidental fallback into another tenant |
 | Shared telemetry | Ownership of node, control-plane, collector, and other cluster-wide telemetry; treatment of mixed-tenant metric batches and samples |
 | Topology | Shared agents with routing, gateway collectors, or dedicated collectors; required isolation strength and trust boundaries |
@@ -330,11 +336,11 @@ These are design criteria to confirm, not implemented guarantees.
 | Phase | Status | Completion evidence |
 | --- | --- | --- |
 | Record starting point | Complete | This work log and root README link |
-| Agree tenant/backend contract | Pending | Concrete mapping, backend interface, unknown-tenant policy, shared-telemetry policy |
-| Trace current rendered pipelines | Pending | Logs/metrics source inventory, metadata propagation, processor order, component availability, scrape ownership |
-| Design minimal chart changes | Pending | Agreed values interface, routing topology, isolation boundaries, upgrade compatibility |
-| Implement configuration | In progress (platform metrics done) | Collection, enrichment, routing, export, secret references, and related documentation |
-| Validate behavior | Pending | Render checks, Collector config validation, and end-to-end isolation/failure checks |
+| Agree tenant/backend contract | Metrics done, logs pending | Concrete mapping, backend interface, unknown-tenant policy, shared-telemetry policy |
+| Trace current rendered pipelines | Metrics done, logs pending | Logs/metrics source inventory, metadata propagation, processor order, component availability, scrape ownership |
+| Design minimal chart changes | Metrics done, logs pending | Agreed values interface, routing topology, isolation boundaries, upgrade compatibility |
+| Implement configuration | In progress (metrics done, logs not started) | Collection, enrichment, routing, export, secret references, and related documentation |
+| Validate behavior | Local render, `otelcol validate` and end-to-end done; real cluster pending | Render checks, Collector config validation, and end-to-end isolation/failure checks |
 | Document deployment and operations | Pending | Installation example, troubleshooting, onboarding/offboarding, and final resume state |
 
 ## Acceptance evidence to collect
