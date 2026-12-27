@@ -198,6 +198,17 @@ component support still need to be verified.
   tenant workloads (KSM, cAdvisor, kubelet, cluster metrics). Platform
   visibility into tenant pod health and capacity must therefore come from
   the tenant backends or a later explicit exception.
+- **Recommendation (pending Tom's decision), best practice, no legacy
+  constraints**: Prometheus-native infrastructure sources (kube-state-metrics,
+  node-exporter, kubelet/cAdvisor) collected by the OTel Collector; disable
+  `clusterMetrics`, `hostMetrics`, `kubeletMetrics`. Evidence from local
+  contrib checkout (2026-12-14): `kubeletstats`/`hostmetrics` names are being
+  migrated to new semantic conventions behind alpha feature gates added in
+  v0.166.0 (issue 50728), so OTel-native names will change; KSM and
+  node-exporter names are stable with mature alert/dashboard sets. The routing
+  connector supports `datapoint` context, so per-tenant routing works with
+  Prometheus-style per-series namespaces. Revisit OTel-native once the K8s
+  semantic conventions are stable.
 - **Open decision**: choose Prometheus-native (KSM + node-exporter) or OTel-native
   (`clusterMetrics` + `hostMetrics`) sources to avoid duplicate data.
 
