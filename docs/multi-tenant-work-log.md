@@ -256,10 +256,24 @@ Options:
 **Decided (Tom, 2026-12-27): option 2.** One shared multi-tenant backend,
 tenant carried as a header; no per-tenant exporters.
 
-Still to decide before implementing: tenant ID derivation (namespace name,
-regex capture group, or namespace label), header name (default
-`X-Scope-OrgID`), and the collector image upgrade (>= 0.164 contrib, since
-`partitioning` is not in the `k8s` distribution).
+Proposed design (2026-12-27, Tom prefers the contrib image over a custom
+build):
+
+- Tenant ID derived from `tenantNamespaceSelector`: in `regex` mode a named
+  capture group `tenant` becomes the tenant ID (e.g.
+  `hello-(?P<tenant>[0-9]{4})(-.+)?` maps `hello-1234-dev` and
+  `hello-1234-prd` to `1234`); without that group, and in `prefix` mode, the
+  full namespace name is the tenant ID. Implemented with OTTL
+  `ExtractPatterns(...)["tenant"]` (converter indexing is supported).
+- Namespace source precedence: Kubernetes-attributed resource namespace
+  (`k8s.namespace.name`) if it is a tenant namespace, otherwise the
+  data point `namespace` label (KSM, cAdvisor, kubelet). A tenant workload
+  cannot route into another tenant through data point labels.
+- Header name configurable, default `X-Scope-OrgID`.
+- Image: `otel/opentelemetry-collector-contrib:0.167.0` (latest release) for
+  the chart's collectors. The operator (0.162.0) keeps its own default image;
+  running a newer collector than the operator is expected to work but must be
+  verified in a cluster.
 
 ## Proposed engineering guardrails
 
