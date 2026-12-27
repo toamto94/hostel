@@ -176,6 +176,31 @@ component support still need to be verified.
 | Reliability | Retry and queue limits, persistence needs, overload behavior, and protection against one tenant affecting others |
 | Deployment | Supported Kubernetes/Helm versions, Collector distribution/version, CRD/operator ownership, TLS, secrets, and RBAC/network constraints |
 
+## Infrastructure metrics sources (findings 2026-12-27)
+
+- **node-exporter**: `nodeExporter.enabled: false` by default. The daemon's
+  `daemon_scrape_configs.yaml` always scrapes `${OTEL_K8S_NODE_IP}:9100`, so
+  without node-exporter that job just fails. Series carry no namespace, so
+  they go to the platform exporters. Enabling node-exporter also renders a
+  ServiceMonitor; with a target allocator this would double-scrape. Overlaps
+  with the enabled `hostMetrics` preset (same node data, OTel naming).
+- **kube-state-metrics**: `kubeStateMetrics.enabled: false` by default. When
+  enabled, it is only exposed through a ServiceMonitor (`honorLabels: true`);
+  no collector has a target allocator, so nothing would scrape it. Overlaps
+  with the enabled `clusterMetrics` preset (`k8s_cluster` receiver).
+- **Filter impact**: KSM series keep the object's `namespace` label, cAdvisor
+  series carry `namespace`, and `k8s_cluster` metrics carry
+  `k8s.namespace.name`. The platform filter therefore drops all
+  infrastructure metrics about tenant namespaces (pod restarts, quotas,
+  container CPU/memory). Cluster-scoped series (nodes) still go to platform.
+- **Decided (Tom, 2026-12-27)**: keep dropping everything with a tenant
+  namespace from the platform backend, including infrastructure metrics about
+  tenant workloads (KSM, cAdvisor, kubelet, cluster metrics). Platform
+  visibility into tenant pod health and capacity must therefore come from
+  the tenant backends or a later explicit exception.
+- **Open decision**: choose Prometheus-native (KSM + node-exporter) or OTel-native
+  (`clusterMetrics` + `hostMetrics`) sources to avoid duplicate data.
+
 ## Proposed engineering guardrails
 
 These are design criteria to confirm, not implemented guarantees.
