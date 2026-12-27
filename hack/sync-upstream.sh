@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# Pull an upstream opentelemetry-kube-stack release onto the `upstream` branch
+# and merge it into the current branch.
+#
+# Usage: hack/sync-upstream.sh <upstream-chart-version>
+#
+# Chart.yaml is rebuilt from the new upstream file with the fork's name,
+# version, description and upstream annotations re-applied. Any other
+# conflicts are left for manual resolution.
+set -euo pipefail
+
+VERSION="${1:?usage: $0 <upstream-chart-version>}"
+UPSTREAM_BRANCH=upstream
+UPSTREAM_CHART=opentelemetry-kube-stack
+UPSTREAM_REPO=https://open-telemetry.github.io/opentelemetry-helm-charts
+CHART_DIR=charts/multi-tenant-kube-stack
+
+cd "$(git rev-parse --show-toplevel)"
+
+if [ -n "$(git status --porcelain)" ]; then
+  echo "error: working tree is not clean" >&2
+  exit 1
+fi
+TARGET_BRANCH=$(git symbolic-ref --short HEAD)
+if [ "$TARGET_BRANCH" = "$UPSTREAM_BRANCH" ]; then
+  echo "error: run from the fork branch, not '$UPSTREAM_BRANCH'" >&2
+  exit 1
+fi
+
+TMP=$(mktemp -d)
+WORKTREE="$TMP/worktree"
+cleanup() {
+  git worktree remove --force "$WORKTREE" >/dev/null 2>&1 || true
+  rm -rf "$TMP"
+}
+trap cleanup EXIT
+
+helm pull "$UPSTREAM_CHART" --repo "$UPSTREAM_REPO" --version "$VERSION" \
+  --untar --untardir "$TMP/pull"
+
+git worktree add --quiet "$WORKTREE" "$UPSTREAM_BRANCH"
+rm -rf "${WORKTREE:?}/$CHART_DIR"
+mkdir -p "$(dirname "$WORKTREE/$CHART_DIR")"
+mv "$TMP/pull/$UPSTREAM_CHART" "$WORKTREE/$CHART_DIR"
+git -C "$WORKTREE" add -A "$CHART_DIR"
+if git -C "$WORKTREE" diff --cached --quiet; then
+  echo "'$UPSTREAM_BRANCH' already contains $UPSTREAM_CHART $VERSION"
+else
+  git -C "$WORKTREE" commit --quiet -m "upstream: $UPSTREAM_CHART $VERSION"
+  echo "Committed $UPSTREAM_CHART $VERSION to '$UPSTREAM_BRANCH'"
+fi
+
+if git show "$UPSTREAM_BRANCH:$CHART_DIR/Chart.yaml" | grep -q '^annotations:'; then
+  echo "error: upstream Chart.yaml now has annotations; update the Chart.yaml overlay in $0" >&2
+  exit 1
+fi
+
+MERGE_OK=true
+git merge --no-ff --no-commit "$UPSTREAM_BRANCH" || MERGE_OK=false
+
+# Rebuild Chart.yaml: upstream content plus the fork identity from HEAD.
+FORK_CHART=$(git show "HEAD:$CHART_DIR/Chart.yaml")
+FORK_NAME=$(printf '%s\n' "$FORK_CHART" | sed -n 's/^name: //p')
+FORK_VERSION=$(printf '%s\n' "$FORK_CHART" | sed -n 's/^version: //p')
+FORK_DESCRIPTION=$(printf '%s\n' "$FORK_CHART" | awk '/^description:/{p=1; print; next} p && /^[^ ]/{p=0} p')
+git show "$UPSTREAM_BRANCH:$CHART_DIR/Chart.yaml" |
+  FORK_DESCRIPTION="$FORK_DESCRIPTION" awk -v name="$FORK_NAME" -v version="$FORK_VERSION" '
+    /^description:/ { print ENVIRON["FORK_DESCRIPTION"]; skip = 1; next }
+    skip && /^ / { next }
+    { skip = 0 }
+    /^name: / { print "name: " name; next }
+    /^version: / { print "version: " version; next }
+    { print }
+  ' > "$CHART_DIR/Chart.yaml"
+cat >> "$CHART_DIR/Chart.yaml" <<EOF
+# Fork tracking: the pristine upstream chart lives on the \`upstream\` git branch.
+# Update with hack/sync-upstream.sh, never by editing these by hand.
+annotations:
+  upstream-chart: $UPSTREAM_CHART
+  upstream-repository: $UPSTREAM_REPO
+  upstream-version: $VERSION
+EOF
+git add "$CHART_DIR/Chart.yaml"
+
+CONFLICTS=$(git diff --name-only --diff-filter=U)
+if [ -n "$CONFLICTS" ]; then
+  echo
+  echo "Merge has conflicts to resolve manually:"
+  printf '  %s\n' $CONFLICTS
+  echo "Resolve them, run 'helm lint $CHART_DIR', then 'git commit'."
+  exit 1
+fi
+if [ "$MERGE_OK" = false ]; then
+  echo "error: merge failed without conflicts; inspect 'git status'" >&2
+  exit 1
+fi
+
+helm lint "$CHART_DIR" --quiet
+git commit --quiet -m "Merge upstream $UPSTREAM_CHART $VERSION"
+echo "Merged $UPSTREAM_CHART $VERSION into '$TARGET_BRANCH'. Review the merge, bump the fork version if needed, and re-run render checks."

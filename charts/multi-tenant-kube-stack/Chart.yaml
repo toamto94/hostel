@@ -21,8 +21,8 @@ dependencies:
   name: prometheus-node-exporter
   repository: https://prometheus-community.github.io/helm-charts
   version: 4.48.*
-description: 'OpenTelemetry Quickstart chart for Kubernetes. Installs an operator
-  and collector for an easy way to get started with Kubernetes observability. '
+description: Multi-tenant logs and metrics for Kubernetes, based on the upstream
+  opentelemetry-kube-stack chart.
 home: https://opentelemetry.io/
 icon: https://raw.githubusercontent.com/cncf/artwork/a718fa97fffec1b9fd14147682e9e3ac0c8817cb/projects/opentelemetry/icon/color/opentelemetry-icon-color.png
 maintainers:
@@ -30,8 +30,14 @@ maintainers:
 - name: dmitryax
 - name: jaronoff97
 - name: TylerHelmuth
-name: opentelemetry-kube-stack
+name: multi-tenant-kube-stack
 sources:
 - https://github.com/open-telemetry/opentelemetry-operator
 type: application
-version: 0.29.1
+version: 0.1.0
+# Fork tracking: the pristine upstream chart lives on the `upstream` git branch.
+# Update with hack/sync-upstream.sh, never by editing these by hand.
+annotations:
+  upstream-chart: opentelemetry-kube-stack
+  upstream-repository: https://open-telemetry.github.io/opentelemetry-helm-charts
+  upstream-version: 0.29.1
