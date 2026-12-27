@@ -831,3 +831,23 @@ e.g. `{tenant|upper}`); (2) schema rejects `denyFSAccessThroughSMs`
 the tenant code without an environment need an optional `env` group in the
 selector or they go to the platform backend (to verify); (4) target
 allocator path untested with this chart's presets.
+
+Assessment (asked by Tom: which approach is better):
+
+- All four gaps look closable without design changes: case modifier in
+  templates (`ToUpperCase`), schema fix plus a render check that a target
+  allocator discovering ServiceMonitors sets `denyFSAccessThroughSMs`,
+  optional `env` group or separate "is tenant" vs "variables" patterns
+  (test), target allocator tests on kind.
+- This chart is better as architecture: no restarts or controller, no
+  single-replica gateway hop, render-time validation, generic, logs too.
+- The controller-based design has per-tenant exporter metrics (visibility);
+  its isolation benefit is limited when queues use `block_on_overflow: true`.
+  Our `partitioning` processor is new (contrib 0.164, alpha); routing
+  connector and headers setter are alpha in both designs.
+- Shared weakness: tenant attribution of scraped metrics relies on the
+  `namespace` label; tenant ServiceMonitors with `honorLabels` might spoof it.
+  Investigate before allowing tenant-authored monitors.
+- Next: close gaps 1-3, then validate on a test cluster (headers/series,
+  tenant changes). Possible addition: per-tenant send counts (e.g. count
+  connector).
