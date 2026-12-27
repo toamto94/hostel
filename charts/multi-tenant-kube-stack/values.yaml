@@ -28,54 +28,53 @@ tenantNamespaceSelector:
 #   matchType: regex
 #   pattern: "(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod)-(?P<dc>dc1|dc2)"
 
-# -- Static exporters for metrics outside tenant namespaces, used by collectors with
-# `presets.platformMetrics.enabled`. Each entry becomes exporter `<type>/platform-<name>`.
-# An empty list disables the platform pipeline; a non-empty list requires
-# `tenantNamespaceSelector.pattern`.
-platformExporters: []
-#   - name: central
-#     type: otlp
-#     endpoint: platform-gateway.monitoring:4317
-#     config: {}  # e.g. tls, headers, sending_queue
+# -- Static exporters per signal for data outside tenant namespaces, used by collectors
+# with `presets.platformMetrics` / `presets.platformLogs`. Each entry becomes exporter
+# `<type>/platform-<signal>-<name>`. An empty list disables the signal's platform
+# pipeline; a non-empty list requires `tenantNamespaceSelector.pattern`.
+platformExporters:
+  metrics: []
+  #   - name: central
+  #     type: otlp
+  #     endpoint: platform-gateway.monitoring:4317
+  #     config: {}  # e.g. tls, headers, sending_queue
+  logs: []
 
-# -- Request headers for tenant data, as templates over the tenant variables. Each
-# request holds data with a single set of header values.
+# -- Request headers for tenant data (all signals), as templates over the tenant
+# variables. Each request holds data with a single set of header values.
 tenantHeaders:
   X-Scope-OrgID: "{tenant}"
 
-# -- Destinations for metrics from tenant namespaces, used by collectors with
-# `presets.tenantMetrics.enabled`. The first entry whose `match` (variable: value or
-# list of values; empty matches all) fits a data point receives it; unmatched tenant
-# data is dropped and counted by the `debug/tenant-unmatched` exporter. Exporters
-# become `<type>/tenant-<destination>-<name>`; with `tenantHeaders`, `config.auth`
+# -- Destinations for tenant data, used by collectors with `presets.tenantMetrics` /
+# `presets.tenantLogs`. The first entry whose `match` (variable: value or list of
+# values; empty matches all) fits the data receives it; tenant data without a match,
+# or matching an entry without exporters for its signal, is dropped and counted by
+# the `debug/tenant-unmatched` exporter. Exporters are listed per signal and become
+# `<type>/tenant-<destination>-<signal>-<name>`; with `tenantHeaders`, `config.auth`
 # and `config.wal` are not supported.
 tenantDestinations: []
 # Example for the `tenantNamespaceSelector` example: one destination per environment
-# and datacenter, e.g. id001-myns-dev-dc1 -> dev endpoint in dc1.
+# and datacenter, e.g. id001-myns-dev-dc1 -> dev endpoints in dc1.
 #   - name: dev-dc1
 #     match: {env: dev, dc: dc1}
 #     exporters:
-#       - name: mimir
-#         type: otlp_http
-#         endpoint: https://mimir-dev.dc1.example.com/otlp
+#       metrics: [{name: mimir, type: otlp_http, endpoint: https://mimir-dev.dc1.example.com/otlp}]
+#       logs: [{name: loki, type: otlp_http, endpoint: https://loki-dev.dc1.example.com/otlp}]
 #   - name: dev-dc2
 #     match: {env: dev, dc: dc2}
 #     exporters:
-#       - name: mimir
-#         type: otlp_http
-#         endpoint: https://mimir-dev.dc2.example.com/otlp
+#       metrics: [{name: mimir, type: otlp_http, endpoint: https://mimir-dev.dc2.example.com/otlp}]
+#       logs: [{name: loki, type: otlp_http, endpoint: https://loki-dev.dc2.example.com/otlp}]
 #   - name: prod-dc1
 #     match: {env: prod, dc: dc1}
 #     exporters:
-#       - name: mimir
-#         type: otlp_http
-#         endpoint: https://mimir-prod.dc1.example.com/otlp
+#       metrics: [{name: mimir, type: otlp_http, endpoint: https://mimir-prod.dc1.example.com/otlp}]
+#       logs: [{name: loki, type: otlp_http, endpoint: https://loki-prod.dc1.example.com/otlp}]
 #   - name: prod-dc2
 #     match: {env: prod, dc: dc2}
 #     exporters:
-#       - name: mimir
-#         type: otlp_http
-#         endpoint: https://mimir-prod.dc2.example.com/otlp
+#       metrics: [{name: mimir, type: otlp_http, endpoint: https://mimir-prod.dc2.example.com/otlp}]
+#       logs: [{name: loki, type: otlp_http, endpoint: https://loki-prod.dc2.example.com/otlp}]
 
 # -- Default resource attributes applied to every collector pipeline (as a
 # `resource/global` processor) and merged into the Instrumentation CR's
@@ -557,11 +556,17 @@ defaultCRConfig:
   # .Values.config and use the other fields supplied in the
   # values.yaml to configure k8s as necessary.
   presets:
-    # -- Adds a `metrics/platform` pipeline exporting non-tenant metrics to `platformExporters`.
+    # -- Adds a `metrics/platform` pipeline exporting non-tenant metrics to `platformExporters.metrics`.
     platformMetrics:
       enabled: false
     # -- Adds the tenant metrics pipelines exporting to `tenantDestinations`.
     tenantMetrics:
+      enabled: false
+    # -- Adds a `logs/platform` pipeline exporting non-tenant logs to `platformExporters.logs`.
+    platformLogs:
+      enabled: false
+    # -- Adds the tenant logs pipelines exporting to `tenantDestinations`.
+    tenantLogs:
       enabled: false
     # -- Configures the collector to collect logs.
     # Adds the file_log receiver to the logs pipeline
@@ -799,8 +804,13 @@ collectors:
         enabled: true
       tenantMetrics:
         enabled: true
-      logsCollection:
+      # OTLP logs and Kubernetes events; container log files are read by `collectors.logs`.
+      platformLogs:
         enabled: true
+      tenantLogs:
+        enabled: true
+      logsCollection:
+        enabled: false
       kubeletMetrics:
         enabled: false
       hostMetrics:
@@ -881,6 +891,55 @@ collectors:
           logs:
             receivers:
               - otlp
+            processors:
+              - resourcedetection/env
+              - resource/hostname
+              - batch
+            exporters:
+              - debug
+  # -- Container log files of each node. Separate from `daemon` so log volume cannot
+  # starve metrics, and only this collector runs as root (to read /var/log/pods and
+  # store read offsets on the host).
+  logs:
+    suffix: logs
+    mode: daemonset
+    enabled: true
+    presets:
+      platformLogs:
+        enabled: true
+      tenantLogs:
+        enabled: true
+      logsCollection:
+        enabled: true
+        includeCollectorLogs: false
+        storeCheckpoints: true
+      kubernetesAttributes:
+        enabled: true
+      resourceDetection:
+        env:
+          enabled: true
+        k8s_api:
+          enabled: true
+    config:
+      processors:
+        resourcedetection/env:
+          timeout: 2s
+          override: false
+        resource/hostname:
+          attributes:
+            - key: host.name
+              from_attribute: k8s.node.name
+              action: insert
+        batch:
+          send_batch_size: 1000
+          timeout: 1s
+          send_batch_max_size: 1500
+      exporters:
+        debug: {}
+      service:
+        pipelines:
+          logs:
+            receivers: []
             processors:
               - resourcedetection/env
               - resource/hostname

@@ -1377,7 +1377,7 @@
               "additionalProperties": false,
               "properties": {
                 "enabled": {
-                  "description": "Adds a `metrics/platform` pipeline exporting metrics outside tenant namespaces to `platformExporters`.",
+                  "description": "Adds a `metrics/platform` pipeline exporting metrics outside tenant namespaces to `platformExporters.metrics`.",
                   "type": "boolean"
                 }
               }
@@ -1388,6 +1388,26 @@
               "properties": {
                 "enabled": {
                   "description": "Adds the tenant metrics pipelines exporting to `tenantDestinations` with `tenantHeaders`.",
+                  "type": "boolean"
+                }
+              }
+            },
+            "platformLogs": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "description": "Adds a `logs/platform` pipeline exporting logs outside tenant namespaces to `platformExporters.logs`.",
+                  "type": "boolean"
+                }
+              }
+            },
+            "tenantLogs": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "description": "Adds the tenant logs pipelines exporting to `tenantDestinations` with `tenantHeaders`.",
                   "type": "boolean"
                 }
               }
@@ -4711,7 +4731,7 @@
       }
     },
     "tenantDestinations": {
-      "description": "Destinations for tenant metrics; the first entry whose `match` fits a data point receives it.",
+      "description": "Destinations for tenant data; the first entry whose `match` fits the data receives it. Exporters are listed per signal.",
       "type": "array",
       "items": {
         "type": "object",
@@ -4743,29 +4763,62 @@
             }
           },
           "exporters": {
-            "type": "array",
-            "minItems": 1,
-            "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "name",
-                "type"
-              ],
-              "properties": {
-                "name": {
-                  "type": "string",
-                  "pattern": "^[a-z0-9]([a-z0-9_-]*[a-z0-9])?$"
-                },
-                "type": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "endpoint": {
-                  "type": "string"
-                },
-                "config": {
-                  "type": "object"
+            "type": "object",
+            "additionalProperties": false,
+            "minProperties": 1,
+            "properties": {
+              "metrics": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "name",
+                    "type"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9]([a-z0-9_-]*[a-z0-9])?$"
+                    },
+                    "type": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "endpoint": {
+                      "type": "string"
+                    },
+                    "config": {
+                      "type": "object"
+                    }
+                  }
+                }
+              },
+              "logs": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "name",
+                    "type"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9]([a-z0-9_-]*[a-z0-9])?$"
+                    },
+                    "type": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "endpoint": {
+                      "type": "string"
+                    },
+                    "config": {
+                      "type": "object"
+                    }
+                  }
                 }
               }
             }
@@ -4788,26 +4841,62 @@
       }
     },
     "platformExporters": {
-      "description": "Static exporters for metrics outside tenant namespaces. An empty list disables the platform pipeline.",
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["name", "type"],
-        "properties": {
-          "name": {
-            "type": "string",
-            "pattern": "^[a-z0-9]([a-z0-9_-]*[a-z0-9])?$"
-          },
-          "type": {
-            "type": "string",
-            "minLength": 1
-          },
-          "endpoint": {
-            "type": "string"
-          },
-          "config": {
-            "type": "object"
+      "description": "Static exporters per signal for data outside tenant namespaces. An empty list disables the signal's platform pipeline.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "metrics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "type"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-z0-9]([a-z0-9_-]*[a-z0-9])?$"
+              },
+              "type": {
+                "type": "string",
+                "minLength": 1
+              },
+              "endpoint": {
+                "type": "string"
+              },
+              "config": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "logs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "type"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-z0-9]([a-z0-9_-]*[a-z0-9])?$"
+              },
+              "type": {
+                "type": "string",
+                "minLength": 1
+              },
+              "endpoint": {
+                "type": "string"
+              },
+              "config": {
+                "type": "object"
+              }
+            }
           }
         }
       }

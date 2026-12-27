@@ -4,18 +4,21 @@
 
 Last updated: 2026-12-27.
 
-**Current phase:** metrics are complete end to end: Prometheus-native sources,
-platform path (`platformExporters`) and a generic tenant path: named regex
-groups as variables, `tenantHeaders` templates, `tenantDestinations` routing
-(step 1 of the tenant model). Validated with the real 0.167.0 contrib
-Collector, not yet in a cluster. Logs are not started.
+**Current phase:** metrics and logs are complete end to end: Prometheus-native
+metric sources, container log files (dedicated `logs` daemonset), OTLP and
+Kubernetes events (daemon); platform path (`platformExporters.<signal>`) and a
+generic tenant path: named regex groups as variables, `tenantHeaders`
+templates, `tenantDestinations` with per-signal exporters. Validated with the
+real 0.167.0 contrib Collector, not yet in a cluster.
 
-**Next action:** design the logs path, reusing the tenant model (variables,
-`tenantHeaders`, `tenantDestinations`), and verify everything in a real cluster
-(operator 0.162 with collector 0.167). Later, optional step 2: a controller as
-dynamic source of `tenantDestinations` (see "Generic tenant model").
-Optional: automated render regression tests so upstream syncs are checked
-without manual renders.
+**Next action:** verify everything in a real cluster (operator 0.162 with
+collector 0.167, RBAC, root log collector, events, KSM/node-exporter). Then
+harden resources: `memory_limiter` and resource requests/limits per collector,
+replace the deprecated `batch` processor (0.167 warns), and avoid the base
+`metrics`/`logs` pipelines processing all data a second time only for `debug`
+(see "Logs path"). Later, optional step 2: a controller as dynamic source of
+`tenantDestinations` (see "Generic tenant model"). Optional: automated render
+regression tests so upstream syncs are checked without manual renders.
 
 **Known gaps to decide:** a regex reusing a group name across alternatives
 is accepted but yields wrong (empty) variables; namespaces that do not fully
@@ -120,6 +123,9 @@ in `templates/_multitenant.tpl`):
 
 ## Platform metrics path
 
+Note: component and exporter names below predate the logs path; current names
+are listed in "Logs path".
+
 Decided on 2026-12-27: metrics that do not belong to tenant namespaces go to a
 single static platform endpoint. Rejected putting this into `defaultCRConfig`:
 it is merged into every collector (duplicate export), its pipeline lists are
@@ -181,9 +187,9 @@ component support still need to be verified.
 
 | Decision | What must be established |
 | --- | --- |
-| Namespace selector | Applied to platform and tenant metrics; still to apply to logs. Decide: reject or support duplicate group names; optional guard selector for near-miss names |
+| Namespace selector | Applied to platform and tenant metrics and logs. Decide: reject or support duplicate group names; optional guard selector for near-miss names |
 | Tenant identity | Namespace ownership model; authoritative mapping; protected metadata; handling of spoofed identity in application telemetry |
-| Destinations | Metrics decided: shared backend with tenant headers, endpoints per `tenantDestinations`. Logs still open; platform path not routable by dimensions yet |
+| Destinations | Decided for metrics and logs: tenant headers, endpoints per `tenantDestinations` with per-signal exporters. Platform path not routable by dimensions yet |
 | Unknown identity | Policy for absent, invalid, deleted, or unmapped tenant metadata; no accidental fallback into another tenant |
 | Shared telemetry | Ownership of node, control-plane, collector, and other cluster-wide telemetry; treatment of mixed-tenant metric batches and samples |
 | Topology | Shared agents with routing, gateway collectors, or dedicated collectors; required isolation strength and trust boundaries |
@@ -312,6 +318,60 @@ Context: a common alternative is a controller that serves HTTP config
 fragments and restarts a gateway on change; the design above avoids those
 restarts.
 
+## Logs path (decided 2026-12-27)
+
+Sources:
+
+- Container log files: `/var/log/pods/<ns>_<pod>_<uid>/<container>/<n>.log`
+  via `filelog` with the `container` parser; namespace, pod and container come
+  from the kubelet-controlled path, so they cannot be spoofed by workloads.
+- Kubernetes events: `k8s_objects` (watch `events.k8s.io`) on the daemon with
+  leader election; the receiver sets resource `k8s.namespace.name` to the
+  object namespace (`receiver/k8sobjectsreceiver/unstructured_to_logdata.go`).
+- OTLP logs pushed to the daemon; namespace from `k8s_attributes` (see open
+  risk on OTLP attribution).
+
+Topology (decided): a dedicated `collectors.logs` daemonset reads the log
+files; `collectors.daemon` keeps metrics, OTLP (all signals, one endpoint for
+apps) and events. Reasons: log bursts cannot exhaust the memory of the metrics
+collector; only the logs collector runs as root (needed to read
+`/var/log/pods` and to store read offsets with `storeCheckpoints`); separate
+sizing and rollout. Cost: one more pod per node, a second pod watch.
+`logs` sets `includeCollectorLogs: false` (excludes its own logs only) and
+`storeCheckpoints: true` (offsets in host `/var/lib/otelcol`, so logs written
+during a restart are not lost).
+
+Values (decided: per-signal lists in the existing entries; breaking, nothing
+released):
+
+- `platformExporters: {metrics: [...], logs: [...]}`.
+- `tenantDestinations[].exporters: {metrics: [...], logs: [...]}`; matching is
+  shared, so a destination is defined once. Tenant data matching a destination
+  without exporters for its signal is dropped and counted (no fall-through).
+- `tenantHeaders` is shared by all signals.
+- Presets `platformLogs` / `tenantLogs` mirror the metrics presets; enabled on
+  `daemon` and `logs`.
+
+Implementation: one hook `applyMultiTenantConfig` (replaces the two metrics
+hooks in `_config.tpl`) applies `applyPlatformConfig` / `applyTenantConfig` per
+signal. Logs use the `log` OTTL context and the resource namespace only (no
+`namespace` label). Current names, per `<signal>` (`metrics`, `logs`):
+
+- pipelines `<signal>/platform`, `<signal>/tenant`, `<signal>/tenant-<dest>`,
+  `<signal>/tenant-unmatched`;
+- processors `filter/platform-<signal>`, `transform/tenant-<signal>`,
+  `filter/tenant-<signal>`, `partitioning/tenant-<signal>`,
+  `transform/tenant-cleanup-<signal>`; connector `routing/tenant-<signal>`;
+- exporters `<type>/platform-<signal>-<name>`,
+  `<type>/tenant-<dest>-<signal>-<name>`; shared `debug/tenant-unmatched` and
+  `headers_setter/tenant`.
+
+Known gaps: the base `logs`/`metrics` pipelines still process everything and
+export to `debug`, so each item passes the processors three times; no
+`memory_limiter` or resource limits; `batch` processor deprecated in 0.167;
+platform logs keep inbound `mt.*` attributes from OTLP senders (harmless, not
+used for platform routing).
+
 ## Proposed engineering guardrails
 
 These are design criteria to confirm, not implemented guarantees.
@@ -336,10 +396,10 @@ These are design criteria to confirm, not implemented guarantees.
 | Phase | Status | Completion evidence |
 | --- | --- | --- |
 | Record starting point | Complete | This work log and root README link |
-| Agree tenant/backend contract | Metrics done, logs pending | Concrete mapping, backend interface, unknown-tenant policy, shared-telemetry policy |
-| Trace current rendered pipelines | Metrics done, logs pending | Logs/metrics source inventory, metadata propagation, processor order, component availability, scrape ownership |
-| Design minimal chart changes | Metrics done, logs pending | Agreed values interface, routing topology, isolation boundaries, upgrade compatibility |
-| Implement configuration | In progress (metrics done, logs not started) | Collection, enrichment, routing, export, secret references, and related documentation |
+| Agree tenant/backend contract | Metrics and logs done | Concrete mapping, backend interface, unknown-tenant policy, shared-telemetry policy |
+| Trace current rendered pipelines | Metrics and logs done | Logs/metrics source inventory, metadata propagation, processor order, component availability, scrape ownership |
+| Design minimal chart changes | Metrics and logs done | Agreed values interface, routing topology, isolation boundaries, upgrade compatibility |
+| Implement configuration | Metrics and logs done; resource hardening pending | Collection, enrichment, routing, export, secret references, and related documentation |
 | Validate behavior | Local render, `otelcol validate` and end-to-end done; real cluster pending | Render checks, Collector config validation, and end-to-end isolation/failure checks |
 | Document deployment and operations | Pending | Installation example, troubleshooting, onboarding/offboarding, and final resume state |
 
@@ -597,3 +657,31 @@ These are design criteria to confirm, not implemented guarantees.
   (several naming conventions) compiles, but OTTL `ExtractPatterns` lets the
   last group of that name win, even when empty. The chart does not reject this
   yet; decide between failing on duplicate names or supporting them.
+
+### 2026-12-27 - Logs path
+
+- Decisions (Tom): dedicated `logs` daemonset for container log files;
+  per-signal exporter lists in `platformExporters` and
+  `tenantDestinations[].exporters`.
+- Files: `templates/_multitenant.tpl` (signal-generic platform/tenant logic,
+  `applyMultiTenantConfig`, `insertBeforeBatch`), `templates/_config.tpl`
+  (single hook), `values.yaml` (values, presets, `collectors.logs`, daemon
+  `logsCollection` off), `values.schema.json`.
+- Validation: `helm lint` passes; rendered `daemon` and `logs` configs pass
+  `otelcol-contrib 0.167.0 validate`. End to end with the 0.167.0 binary and a
+  capture server (JSON encoding), selector
+  `(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod)-(?P<dc>dc1|dc2)`:
+  - log files: `id001-my-ns-dev-dc1` -> dev-dc1 logs exporter with
+    `X-Scope-OrgID: id001`, `mt.*` removed; `kube-system` and near miss
+    `id004-x` -> platform; `id002-x-prod-dc1` (destination without log
+    exporters) and `id003-x-dev-dc2` (no destination) -> dropped, counted 2.
+  - checkpoints: line appended while stopped delivered once after restart, no
+    duplicates.
+  - OTLP logs on daemon: tenant log with spoofed `mt.tenant=id999`,
+    `mt.g.env=prod` -> still `id001` dev-dc1; platform log -> platform.
+  - metrics regression after renaming: resource namespace beats the
+    `namespace` label; label-only data point routed to its tenant; platform ok.
+  - render errors: old list formats (schema), empty exporters, unknown signal,
+    `auth` on a log exporter, platform logs without selector.
+- Not tested: Kubernetes events and `k8s_attributes` (need an API server),
+  file permissions in a real node.
