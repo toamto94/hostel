@@ -26,10 +26,7 @@ description: Multi-tenant logs and metrics for Kubernetes, based on the upstream
 home: https://opentelemetry.io/
 icon: https://raw.githubusercontent.com/cncf/artwork/a718fa97fffec1b9fd14147682e9e3ac0c8817cb/projects/opentelemetry/icon/color/opentelemetry-icon-color.png
 maintainers:
-- name: Allex1
-- name: dmitryax
-- name: jaronoff97
-- name: TylerHelmuth
+- name: Tom
 name: multi-tenant-kube-stack
 sources:
 - https://github.com/open-telemetry/opentelemetry-operator

@@ -5,8 +5,8 @@
 # Usage: hack/sync-upstream.sh <upstream-chart-version>
 #
 # Chart.yaml is rebuilt from the new upstream file with the fork's name,
-# version, description and upstream annotations re-applied. Any other
-# conflicts are left for manual resolution.
+# version, description, maintainers and upstream annotations re-applied. Any
+# other conflicts are left for manual resolution.
 set -euo pipefail
 
 VERSION="${1:?usage: $0 <upstream-chart-version>}"
@@ -64,15 +64,22 @@ if ! git merge --no-ff --no-commit "$UPSTREAM_BRANCH"; then
 fi
 
 # Rebuild Chart.yaml: upstream content plus the fork identity from HEAD.
-FORK_CHART=$(git show "HEAD:$CHART_DIR/Chart.yaml")
-FORK_NAME=$(printf '%s\n' "$FORK_CHART" | sed -n 's/^name: //p')
-FORK_VERSION=$(printf '%s\n' "$FORK_CHART" | sed -n 's/^version: //p')
-FORK_DESCRIPTION=$(printf '%s\n' "$FORK_CHART" | awk '/^description:/{p=1; print; next} p && /^[^ ]/{p=0} p')
+# Top-level blocks continue on lines starting with a space or "-".
+fork_block() {
+  git show "HEAD:$CHART_DIR/Chart.yaml" |
+    awk -v key="$1" '$0 ~ "^" key ":" {p=1; print; next} p && /^[^ -]/ {p=0} p'
+}
+FORK_NAME=$(fork_block name | sed 's/^name: //')
+FORK_VERSION=$(fork_block version | sed 's/^version: //')
+FORK_DESCRIPTION=$(fork_block description)
+FORK_MAINTAINERS=$(fork_block maintainers)
 git show "$UPSTREAM_BRANCH:$CHART_DIR/Chart.yaml" |
-  FORK_DESCRIPTION="$FORK_DESCRIPTION" awk -v name="$FORK_NAME" -v version="$FORK_VERSION" '
-    /^description:/ { print ENVIRON["FORK_DESCRIPTION"]; skip = 1; next }
-    skip && /^ / { next }
+  FORK_DESCRIPTION="$FORK_DESCRIPTION" FORK_MAINTAINERS="$FORK_MAINTAINERS" \
+  awk -v name="$FORK_NAME" -v version="$FORK_VERSION" '
+    skip && /^[ -]/ { next }
     { skip = 0 }
+    /^description:/ { print ENVIRON["FORK_DESCRIPTION"]; skip = 1; next }
+    /^maintainers:/ { print ENVIRON["FORK_MAINTAINERS"]; skip = 1; next }
     /^name: / { print "name: " name; next }
     /^version: / { print "version: " version; next }
     { print }
