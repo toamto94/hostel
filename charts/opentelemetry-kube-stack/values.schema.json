@@ -1372,6 +1372,16 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "platformMetrics": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "description": "Adds a `metrics/platform` pipeline exporting metrics outside tenant namespaces to `platformExporters`.",
+                  "type": "boolean"
+                }
+              }
+            },
             "logsCollection": {
               "type": "object",
               "additionalProperties": false,
@@ -4657,6 +4667,45 @@
     },
     "clusterName": {
       "type": "string"
+    },
+    "tenantNamespaceSelector": {
+      "description": "Selects tenant namespaces by name prefix or by a regex that must match the whole name. An empty pattern disables selection.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "matchType": {
+          "type": "string",
+          "enum": ["prefix", "regex"]
+        },
+        "pattern": {
+          "type": "string"
+        }
+      }
+    },
+    "platformExporters": {
+      "description": "Static exporters for metrics outside tenant namespaces. An empty list disables the platform pipeline.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "type"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([a-z0-9_-]*[a-z0-9])?$"
+          },
+          "type": {
+            "type": "string",
+            "minLength": 1
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "config": {
+            "type": "object"
+          }
+        }
+      }
     },
     "resourceAttributesAction": {
       "description": "Action of the `resource/global` processor for `resourceAttributes`: `upsert` (default) sets the value on all the telemetry; `insert` sets it only when the telemetry doesn't already have the attribute, as a default.",

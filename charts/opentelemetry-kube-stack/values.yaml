@@ -16,6 +16,22 @@ commonLabels: {}
 # better integration.
 clusterName: "unknown_k8s_cluster"
 
+# -- Select tenant namespaces by prefix or regex; an empty pattern disables selection.
+# A regex must match the whole namespace name.
+tenantNamespaceSelector:
+  matchType: prefix
+  pattern: ""
+
+# -- Static exporters for metrics outside tenant namespaces, used by collectors with
+# `presets.platformMetrics.enabled`. Each entry becomes exporter `<type>/platform-<name>`.
+# An empty list disables the platform pipeline; a non-empty list requires
+# `tenantNamespaceSelector.pattern`.
+platformExporters: []
+#   - name: central
+#     type: otlp
+#     endpoint: platform-gateway.monitoring:4317
+#     config: {}  # e.g. tls, headers, sending_queue
+
 # -- Default resource attributes applied to every collector pipeline (as a
 # `resource/global` processor) and merged into the Instrumentation CR's
 # `resource.resourceAttributes`. Also added to each collector's and the OpAMP
@@ -497,6 +513,9 @@ defaultCRConfig:
   # .Values.config and use the other fields supplied in the
   # values.yaml to configure k8s as necessary.
   presets:
+    # -- Adds a `metrics/platform` pipeline exporting non-tenant metrics to `platformExporters`.
+    platformMetrics:
+      enabled: false
     # -- Configures the collector to collect logs.
     # Adds the file_log receiver to the logs pipeline
     # and adds the necessary volumes and volume mounts.
@@ -718,6 +737,8 @@ collectors:
     # use those presets instead).
     scrape_configs_file: "daemon_scrape_configs.yaml"
     presets:
+      platformMetrics:
+        enabled: true
       logsCollection:
         enabled: true
       kubeletMetrics:

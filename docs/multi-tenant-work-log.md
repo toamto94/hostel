@@ -1,0 +1,273 @@
+# Multi-tenant telemetry work log
+
+## Resume here
+
+Last updated: 2026-12-27.
+
+**Current phase:** platform (non-tenant) metrics path implemented and validated
+with the real 0.162 Collector. Tenant metrics routing and logs are not started.
+
+**Next action:** design the tenant metrics path, the counterpart of
+`metrics/platform`. First decide how a tenant namespace maps to a tenant ID and
+backend destination (endpoint per tenant vs. shared endpoint with tenant
+header), and how unmapped tenant namespaces are handled. Then do the same for
+logs.
+
+Read this document first when resuming. Update the status, decisions, unresolved
+questions, and next action at each meaningful milestone and before a break.
+Record completed work with file paths and actual validation outcomes. Do not
+record credentials or raw tenant telemetry here.
+
+## Goal and scope
+
+Adapt `charts/opentelemetry-kube-stack` to provide a usable default pipeline:
+
+```text
+Kubernetes container logs and metric sources
+  -> collection / scraping
+  -> Kubernetes enrichment and trusted tenant attribution
+  -> processing and tenant-aware routing
+  -> the configured logs / metrics backend for that tenant
+```
+
+Collection, processing, and export must work together, not merely expose
+independent configuration examples. Backend addresses and secret references
+will still need deployment-specific configuration.
+
+Initial scope is logs and metrics. Changes to traces, dashboards, alerting,
+backend provisioning, or tenant provisioning require an explicit scope decision.
+The upstream chart already has a traces pipeline; preserve its behavior unless
+we agree otherwise.
+
+## Confirmed direction
+
+- Start from the chart already added to this repository.
+- Support multi-tenant Kubernetes logging and monitoring end to end.
+- Route telemetry to the correct backend destination for its tenant.
+- Identify tenant namespaces using a configurable namespace-name rule that
+  supports both literal prefixes and regular expressions.
+- Maintain persistent documentation so work can resume without reconstructing
+  prior decisions.
+
+## Tenant namespace selection requirement
+
+Confirmed on 2026-12-27: expose a setting that distinguishes tenant namespaces
+from other namespaces by their names.
+
+- A literal prefix of `hello-` matches `hello-app` and `hello-team-prod`, but not
+  `other-hello-app` or `kube-system`.
+- A regular expression supports more specific naming conventions, such as
+  `^hello-[0-9]{4}$` matching `hello-1234` but not `hello-team` or
+  `hello-1234-extra`.
+
+This rule classifies namespaces as tenant namespaces; it does not by itself
+define tenant IDs, establish authorization, choose a destination, or require
+dropping non-matching telemetry. Those policies still need agreement.
+
+The chart values interface is `tenantNamespaceSelector.matchType` (`prefix` or
+`regex`) and `tenantNamespaceSelector.pattern`. An empty pattern disables
+selection, meaning no namespace is a tenant namespace.
+
+Implemented semantics (helper `opentelemetry-kube-stack.tenantNamespaceRegex`
+in `templates/_config.tpl`):
+
+- `prefix`: the value is regex-quoted and anchored at the start (`^hello-`).
+- `regex`: RE2 syntax, wrapped as `^(?:<pattern>)$`, so it must match the
+  whole namespace name. Invalid regexes and unknown `matchType` values fail
+  the render. Patterns containing `{{` are rejected because the collector
+  config is passed through `tpl`.
+- Set regexes containing backslashes through a values file. `helm --set`
+  strips backslashes.
+
+## Platform metrics path
+
+Decided on 2026-12-27: metrics that do not belong to tenant namespaces go to a
+single static platform endpoint. Rejected putting this into `defaultCRConfig`:
+it is merged into every collector (duplicate export), its pipeline lists are
+replaced, not merged, by collector configs (the daemon's `metrics` pipeline
+would silently drop it), and it would not exclude tenant data.
+
+Implemented:
+
+- `platformExporters` (top level list; empty disables): each entry has `name`
+  and `type` (required), optional `endpoint`, and `config` for extra exporter
+  settings (TLS, headers, queue). Each entry renders as exporter
+  `<type>/platform-<name>`; all are attached to the single `metrics/platform`
+  pipeline (fan-out). Duplicate `<type>/<name>` combinations fail the render.
+- Fail closed: a non-empty `platformExporters` with an empty
+  `tenantNamespaceSelector.pattern` fails the render, because the platform
+  pipeline would otherwise export tenant metrics unfiltered.
+- `presets.platformMetrics.enabled`: `false` in `defaultCRConfig`, `true` on
+  `collectors.daemon`.
+- When enabled and `platformExporters` is non-empty, the chart adds a `metrics/platform`
+  pipeline. It reuses the `metrics` pipeline's receivers and processors, inserts
+  `filter/platform` before `batch` (after `k8s_attributes`), and exports to
+  `<type>/platform`. `resource/global` is appended as on all pipelines.
+- `filter/platform` drops data points where either resource
+  `k8s.namespace.name` or data point attribute `namespace` (Prometheus/cAdvisor
+  labels) matches the tenant regex. Data without a namespace (node, host,
+  cluster-scoped) stays on the platform path.
+
+Known gaps / risks to revisit:
+
+- OTLP senders can set `k8s.namespace.name` themselves. Confirm that
+  `k8s_attributes` overrides it; otherwise a tenant could push data into the
+  platform backend.
+- Only the `namespace` data point label is checked. Sources using other labels,
+  e.g. `exported_namespace` from kube-state-metrics with `honor_labels`, are
+  not yet covered.
+- Kube-state-metrics / cluster-level scrape ownership (daemon vs. a cluster
+  collector with target allocator) is not settled.
+- No `README.md.gotmpl`/helm-docs setup exists in this chart copy; the
+  generated chart README was not regenerated.
+
+## Initial chart observations
+
+These are source observations, not evidence of a working deployment.
+
+| Area | Observed baseline | Source |
+| --- | --- | --- |
+| Versions | Chart `0.29.1`, app version `0.162.0`; operator dependency `0.128.0` | `charts/opentelemetry-kube-stack/Chart.yaml` |
+| Collection | Enabled daemonset collector; log, kubelet, host, Kubernetes attributes, events, and cluster metric presets enabled | `charts/opentelemetry-kube-stack/values.yaml`, `collectors.daemon` |
+| Scraping | Default daemon scrape file; presets are an alternative and cannot be enabled alongside a non-empty scrape file | `charts/opentelemetry-kube-stack/values.yaml`, chart README |
+| Export | Default logs, metrics, and traces pipelines reference the `debug` exporter, not tenant backend destinations | `charts/opentelemetry-kube-stack/values.yaml`, `collectors.daemon.config` |
+| Configuration | Collector CRs merge configuration and apply presets during rendering | `charts/opentelemetry-kube-stack/templates/collector.yaml`, `templates/_config.tpl` |
+| Documentation | Chart README is generated; chart prose belongs in `README.md.gotmpl`, value descriptions in `values.yaml` | `charts/opentelemetry-kube-stack/README.md` |
+
+The defaults reviewed do not establish a tenant identity contract or tenant
+backend routing. Generated configurations and the exact Collector image's
+component support still need to be verified.
+
+## Open decisions
+
+| Decision | What must be established |
+| --- | --- |
+| Namespace selector | Applied to platform metrics; still to apply to tenant metrics and logs |
+| Tenant identity | Namespace ownership model; authoritative mapping; protected metadata; handling of spoofed identity in application telemetry |
+| Destinations | Logs and metrics backend products, protocols, endpoints, and whether isolation uses distinct endpoints, credentials, tenant headers, or a combination |
+| Unknown identity | Policy for absent, invalid, deleted, or unmapped tenant metadata; no accidental fallback into another tenant |
+| Shared telemetry | Ownership of node, control-plane, collector, and other cluster-wide telemetry; treatment of mixed-tenant metric batches and samples |
+| Topology | Shared agents with routing, gateway collectors, or dedicated collectors; required isolation strength and trust boundaries |
+| Processing | Log parsing, enrichment, filtering/redaction, metric labels, cardinality limits, and processor ordering |
+| Reliability | Retry and queue limits, persistence needs, overload behavior, and protection against one tenant affecting others |
+| Deployment | Supported Kubernetes/Helm versions, Collector distribution/version, CRD/operator ownership, TLS, secrets, and RBAC/network constraints |
+
+## Proposed engineering guardrails
+
+These are design criteria to confirm, not implemented guarantees.
+
+- Derive tenant identity from platform-controlled metadata, not an untrusted
+  application-supplied attribute or header.
+- Establish identity before routing; separate tenant data before any operation
+  that could mix it into an export request.
+- Do not equate a routing rule with a hard security boundary. Document collector
+  privileges and enforce backend authentication and authorization.
+- Make missing identity, route failures, dropped data, and queue saturation
+  visible without exposing sensitive payloads.
+- Treat cluster-wide metrics separately from namespaced workload telemetry.
+  Metrics may need sample-level attribution rather than resource-only routing.
+- Reference Kubernetes Secrets for credentials; do not embed them in values or
+  documentation.
+- Reuse chart configuration and helpers where possible and keep the upstream
+  delta small.
+
+## Delivery sequence
+
+| Phase | Status | Completion evidence |
+| --- | --- | --- |
+| Record starting point | Complete | This work log and root README link |
+| Agree tenant/backend contract | Pending | Concrete mapping, backend interface, unknown-tenant policy, shared-telemetry policy |
+| Trace current rendered pipelines | Pending | Logs/metrics source inventory, metadata propagation, processor order, component availability, scrape ownership |
+| Design minimal chart changes | Pending | Agreed values interface, routing topology, isolation boundaries, upgrade compatibility |
+| Implement configuration | In progress (platform metrics done) | Collection, enrichment, routing, export, secret references, and related documentation |
+| Validate behavior | Pending | Render checks, Collector config validation, and end-to-end isolation/failure checks |
+| Document deployment and operations | Pending | Installation example, troubleshooting, onboarding/offboarding, and final resume state |
+
+## Acceptance evidence to collect
+
+- Namespace selection distinguishes prefix matches from names containing the
+  prefix elsewhere and supports strict regex patterns; invalid expressions and
+  an unset selector follow the agreed configuration policy.
+- Logs and workload metrics from two tenants arrive only at their respective
+  configured destinations, including when both tenants share a node.
+- Untrusted tenant attributes cannot override the authoritative mapping.
+- Mixed-tenant metrics are correctly separated, including cAdvisor and other
+  sources whose namespace identity resides on individual data points.
+- Missing and invalid tenant mappings follow the agreed policy and are visible.
+- Shared infrastructure telemetry follows its explicit ownership policy.
+- Scrape ownership avoids duplicate collection across agents and target
+  allocation; logs avoid collector self-ingestion loops.
+- Backend outage and recovery demonstrate bounded queues, retries, documented
+  loss behavior, and the agreed cross-tenant impact limits.
+- Valid example values render and pass the actual Collector version's config
+  validation; invalid routing inputs fail with actionable errors.
+
+## Session history
+
+### 2026-12-26 - Starting point
+
+- Reviewed root README, chart metadata, daemon collector defaults, and the
+  collector rendering entry points.
+- Added this work log and linked it from the root README.
+- No chart configuration, templates, or dependencies changed.
+- No rendering, runtime, or end-to-end validation performed; this session is
+  documentation-only.
+- Resume with the tenant identity contract, then backend requirements.
+
+### 2026-12-27 - Namespace selector values
+
+- Added `tenantNamespaceSelector` to
+  `charts/opentelemetry-kube-stack/values.yaml` with `matchType` (`prefix` or
+  `regex`) and an empty-by-default `pattern`.
+- Distinguished namespace classification from tenant identity and routing.
+- The empty pattern disables selection; the chart does not consume this value
+  yet.
+- `helm lint` passed; `helm template` rendered with `matchType=regex` and a
+  regex pattern. The current templates do not yet consume the selector, so
+  this confirms values are accepted, not matching behavior.
+- Resume by implementing template/collector handling, regex validation, and
+  matching semantics.
+
+### 2026-12-27 - Platform metrics path
+
+- Challenged and rejected the `defaultCRConfig` approach (see "Platform metrics
+  path"); implemented `platformExporter`, `presets.platformMetrics`, and the
+  selector helper instead.
+- Changed: `charts/opentelemetry-kube-stack/values.yaml`, `values.schema.json`,
+  `templates/collector.yaml` (passes `tenantNamespaceSelector` and
+  `platformExporter` to the config context), `templates/_config.tpl`.
+- Validation:
+  - `helm lint` passed. Default render (empty endpoint) adds no platform
+    components.
+  - Prefix and regex renders produce the expected pipeline and filter. Invalid
+    regex, unknown `matchType`, and a missing metrics pipeline fail with clear
+    errors.
+  - `otelcol-contrib` 0.162.0 `validate` parsed the full rendered config. The
+    pipeline build then stopped on local-only prerequisites (no service-account
+    token, Linux-only `host_metrics`, no Kubernetes API), not on the new
+    components.
+  - End to end on the same binary with the rendered `filter/platform` and regex
+    `hello-\d{4}`: dropped resource `hello-1234` and the `hello-1234` data point
+    inside a mixed cAdvisor-style metric; kept `hello-team`, `x-hello-1234`,
+    `kube-system`, and metrics without a namespace.
+- Not validated in a real cluster yet.
+- Follow-up review fix: an endpoint without a tenant selector previously
+  produced an unfiltered `metrics/platform` pipeline. The render now fails in
+  that case. Verified with `helm lint` and renders: default (no endpoint) adds
+  nothing; endpoint without selector fails with an actionable error; endpoint
+  with prefix adds `filter/platform`; preset disabled adds nothing.
+- Resume with the tenant metrics routing design (see "Resume here").
+
+### 2026-12-27 - Multiple platform exporters
+
+- Replaced the single `platformExporter` object with the `platformExporters`
+  list (values, schema, `templates/collector.yaml`, `templates/_config.tpl`).
+  No compatibility alias: the chart is unreleased.
+- Fan-out design: one shared filtered pipeline, multiple exporters. Caveat: in
+  a single pipeline a slow or failing exporter can apply back-pressure to the
+  others once its queue fills; enable `sending_queue` per exporter via
+  `config` if backends have different reliability.
+- Verified with `helm lint` and renders: empty list adds nothing; two
+  exporters (otlp + prometheusremotewrite) render with correct names and
+  config and are both attached to `metrics/platform`; missing selector,
+  duplicate names, and missing `name` fail with actionable errors.
