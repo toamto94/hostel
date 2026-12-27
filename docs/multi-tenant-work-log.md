@@ -580,3 +580,14 @@ These are design criteria to confirm, not implemented guarantees.
   selector are not tenant namespaces and go to the platform backend; keep
   the selector broad and use destinations plus the unmatched counter to
   catch unknown environments.
+
+### 2026-12-27 - Commented naming-convention example
+
+- Added a commented example to `values.yaml` for `idxxx-NAME-ENVIRONMENT-DATACENTER`
+  (e.g. `id001-myns-dev-dc1`): selector with groups `tenant`, `env`, `dc` and one
+  destination per env/datacenter pair. Verified by uncommenting it: `helm lint`
+  passes and the render shows the four routes and endpoints.
+- Open gap found: a regex that reuses a group name across alternatives
+  (several naming conventions) compiles, but OTTL `ExtractPatterns` lets the
+  last group of that name win, even when empty. The chart does not reject this
+  yet; decide between failing on duplicate names or supporting them.

@@ -23,6 +23,10 @@ clusterName: "unknown_k8s_cluster"
 tenantNamespaceSelector:
   matchType: prefix
   pattern: ""
+# Example: idxxx-NAME-ENVIRONMENT-DATACENTER (e.g. id001-myns-dev-dc1, id999-yourns-prod-dc2)
+# gives {tenant}=id001, {env}=dev, {dc}=dc1; see `tenantDestinations` for the routing.
+#   matchType: regex
+#   pattern: "(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod)-(?P<dc>dc1|dc2)"
 
 # -- Static exporters for metrics outside tenant namespaces, used by collectors with
 # `presets.platformMetrics.enabled`. Each entry becomes exporter `<type>/platform-<name>`.
@@ -46,12 +50,32 @@ tenantHeaders:
 # become `<type>/tenant-<destination>-<name>`; with `tenantHeaders`, `config.auth`
 # and `config.wal` are not supported.
 tenantDestinations: []
-#   - name: acc-eu1
-#     match: {env: acc, dc: eu1}
+# Example for the `tenantNamespaceSelector` example: one destination per environment
+# and datacenter, e.g. id001-myns-dev-dc1 -> dev endpoint in dc1.
+#   - name: dev-dc1
+#     match: {env: dev, dc: dc1}
 #     exporters:
 #       - name: mimir
 #         type: otlp_http
-#         endpoint: https://mimir-acc.eu1.example.com/otlp
+#         endpoint: https://mimir-dev.dc1.example.com/otlp
+#   - name: dev-dc2
+#     match: {env: dev, dc: dc2}
+#     exporters:
+#       - name: mimir
+#         type: otlp_http
+#         endpoint: https://mimir-dev.dc2.example.com/otlp
+#   - name: prod-dc1
+#     match: {env: prod, dc: dc1}
+#     exporters:
+#       - name: mimir
+#         type: otlp_http
+#         endpoint: https://mimir-prod.dc1.example.com/otlp
+#   - name: prod-dc2
+#     match: {env: prod, dc: dc2}
+#     exporters:
+#       - name: mimir
+#         type: otlp_http
+#         endpoint: https://mimir-prod.dc2.example.com/otlp
 
 # -- Default resource attributes applied to every collector pipeline (as a
 # `resource/global` processor) and merged into the Instrumentation CR's
