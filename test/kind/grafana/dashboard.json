@@ -1,0 +1,167 @@
+{
+  "uid": "hostel-tenants",
+  "title": "hostel tenants",
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "refresh": "10s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "mimir-dev: active series by org and namespace",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mimir-dev"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "count by (__tenant_id__, namespace) ({__name__=~\".+\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir-dev"
+          },
+          "legendFormat": "{{__tenant_id__}} / {{namespace}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "loki-dev: log lines per minute by org and namespace",
+      "type": "timeseries",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki-dev"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (__tenant_id__, k8s_namespace_name) (count_over_time({service_name=~\".+\"}[1m]))",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki-dev"
+          },
+          "legendFormat": "{{__tenant_id__}} / {{k8s_namespace_name}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "loki-dev: probe logs",
+      "type": "logs",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki-dev"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{service_name=~\".+\"} |= \"hostel-probe\"",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki-dev"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "mimir-prod: active series by org and namespace",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mimir-prod"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "count by (__tenant_id__, namespace) ({__name__=~\".+\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir-prod"
+          },
+          "legendFormat": "{{__tenant_id__}} / {{namespace}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "loki-prod: log lines per minute by org and namespace",
+      "type": "timeseries",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki-prod"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (__tenant_id__, k8s_namespace_name) (count_over_time({service_name=~\".+\"}[1m]))",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki-prod"
+          },
+          "legendFormat": "{{__tenant_id__}} / {{k8s_namespace_name}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "loki-prod: probe logs",
+      "type": "logs",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki-prod"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{service_name=~\".+\"} |= \"hostel-probe\"",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki-prod"
+          }
+        }
+      ]
+    }
+  ]
+}

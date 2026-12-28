@@ -1,0 +1,4 @@
+apiVersion: 1
+providers:
+  - name: hostel
+    options: {path: /etc/grafana/dashboards}
