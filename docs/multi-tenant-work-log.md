@@ -11,12 +11,11 @@ generic tenant path: named regex groups as variables, `tenantHeaders`
 templates, `tenantMetadata` for metadata-driven exporters (e.g. Kafka topic
 per tenant), `tenantDestinations` with per-signal exporters and per-exporter
 `tenantHeaders: false`. Validated with the real 0.167.0 contrib Collector
-(see "Local validation recipe"), not yet in a cluster.
+(see "Local validation recipe") and in a kind cluster (`tests/kind`).
 
 **Next action (proposed order, not yet confirmed by Tom; see "Status assessment"):** 1. automated tests
-(done: render, local routing and kind end-to-end tests, see `tests/`); 2. real cluster
-test (operator 0.162 with collector 0.167, RBAC, root log collector, events,
-KSM/node-exporter); 3. resource hardening (`memory_limiter` first in every
+(done: render, local routing and kind end-to-end tests, see `tests/`); 2. fix the
+chart bugs found by the first cluster run (see session history); 3. resource hardening (`memory_limiter` first in every
 pipeline, resource limits, replace deprecated `batch`, drop the redundant base
 pipelines); 4. per-tenant isolation. Later, optional step 2 of the tenant
 model: a controller as dynamic source of `tenantDestinations`.
