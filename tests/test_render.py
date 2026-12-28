@@ -49,6 +49,14 @@ def test_every_tenant_exporter_sets_tenant_headers(rendered):
             assert exporter["auth"] == {"authenticator": "headers_setter/tenant"}
 
 
+@pytest.mark.xfail(strict=True, reason="chart bug: annotated pods without app.kubernetes.io/name lose all scraped metrics")
+def test_pod_scrape_keeps_job_without_name_label(rendered):
+    """A `replace` rule without a regex sets `job` to "" when the pod has no name label."""
+    jobs = rendered["t-daemon"]["config"]["receivers"]["prometheus/pod_annotations"]["config"]["scrape_configs"]
+    rules = [r for job in jobs for r in job["relabel_configs"] if r.get("target_label") == "job"]
+    assert rules and all(r.get("regex") == "(.+)" for r in rules)
+
+
 @pytest.mark.parametrize(
     "overlay, message",
     [
