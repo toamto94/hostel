@@ -76,12 +76,12 @@ processors:
     - conditions:
       - IsMatch(resource.attributes["k8s.namespace.name"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$") or IsMatch(datapoint.attributes["namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")
   filter/platform-unattributed-logs:
-    error_mode: ignore
+    error_mode: propagate
     log_conditions:
     - conditions:
       - resource.attributes["k8s.namespace.name"] == nil and otelcol.client.addr != nil and otelcol.client.addr != ""
   filter/platform-unattributed-metrics:
-    error_mode: ignore
+    error_mode: propagate
     metric_conditions:
     - conditions:
       - resource.attributes["k8s.namespace.name"] == nil and otelcol.client.addr != nil and otelcol.client.addr != ""
@@ -96,12 +96,12 @@ processors:
     - conditions:
       - datapoint.attributes["mt.ns"] == nil
   filter/tenant-unattributed-logs:
-    error_mode: ignore
+    error_mode: propagate
     log_conditions:
     - conditions:
       - resource.attributes["k8s.namespace.name"] == nil and otelcol.client.addr != nil and otelcol.client.addr != ""
   filter/tenant-unattributed-metrics:
-    error_mode: ignore
+    error_mode: propagate
     metric_conditions:
     - conditions:
       - resource.attributes["k8s.namespace.name"] == nil and otelcol.client.addr != nil and otelcol.client.addr != ""
@@ -164,6 +164,16 @@ processors:
         name: k8s.namespace.name
     - sources:
       - from: connection
+  k8s_attributes/connection:
+    extract:
+      metadata:
+      - k8s.namespace.name
+    filter:
+      node_from_env_var: OTEL_K8S_NODE_NAME
+    pod_association:
+    - sources:
+      - from: connection
+    pod_delete_grace_period: 10s
   partitioning/tenant-logs:
     keys:
       tenant_header_0: Concat([log.attributes["mt.g.env"], "/", log.attributes["mt.g.dc"]], "")
@@ -183,6 +193,44 @@ processors:
     - k8s_api
     override: false
     timeout: 2s
+  transform/pushed-claims-logs:
+    error_mode: propagate
+    log_statements:
+    - conditions:
+      - otelcol.client.addr != nil and otelcol.client.addr != ""
+      context: resource
+      statements:
+      - delete_matching_keys(resource.attributes, "^mt\\.")
+      - set(resource.attributes["mt.claimed"], resource.attributes["k8s.namespace.name"])
+      - delete_matching_keys(resource.attributes, "^(?:k8s\\.namespace\\.name|k8s\\.node\\.name|k8s\\.pod\\.ip|k8s\\.pod\\.name|k8s\\.pod\\.uid)$")
+  transform/pushed-claims-metrics:
+    error_mode: propagate
+    metric_statements:
+    - conditions:
+      - otelcol.client.addr != nil and otelcol.client.addr != ""
+      context: resource
+      statements:
+      - delete_matching_keys(resource.attributes, "^mt\\.")
+      - set(resource.attributes["mt.claimed"], resource.attributes["k8s.namespace.name"])
+      - delete_matching_keys(resource.attributes, "^(?:k8s\\.namespace\\.name|k8s\\.node\\.name|k8s\\.pod\\.ip|k8s\\.pod\\.name|k8s\\.pod\\.uid)$")
+  transform/pushed-namespace-logs:
+    error_mode: propagate
+    log_statements:
+    - conditions:
+      - otelcol.client.addr != nil and otelcol.client.addr != ""
+      context: resource
+      statements:
+      - set(resource.attributes["k8s.namespace.name"], resource.attributes["mt.claimed"]) where resource.attributes["k8s.namespace.name"] == nil and not IsMatch(resource.attributes["mt.claimed"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")
+      - delete_matching_keys(resource.attributes, "^mt\\.")
+  transform/pushed-namespace-metrics:
+    error_mode: propagate
+    metric_statements:
+    - conditions:
+      - otelcol.client.addr != nil and otelcol.client.addr != ""
+      context: resource
+      statements:
+      - set(resource.attributes["k8s.namespace.name"], resource.attributes["mt.claimed"]) where resource.attributes["k8s.namespace.name"] == nil and not IsMatch(resource.attributes["mt.claimed"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")
+      - delete_matching_keys(resource.attributes, "^mt\\.")
   transform/tenant-cleanup-logs:
     error_mode: ignore
     log_statements:
@@ -211,7 +259,7 @@ processors:
     - context: datapoint
       statements:
       - delete_matching_keys(datapoint.attributes, "^mt\\.")
-      - set(datapoint.attributes["mt.ns"], datapoint.attributes["namespace"]) where IsMatch(datapoint.attributes["namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")
+      - set(datapoint.attributes["mt.ns"], datapoint.attributes["namespace"]) where IsMatch(datapoint.attributes["namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$") and not (otelcol.client.addr != nil and otelcol.client.addr != "")
       - set(datapoint.attributes["mt.ns"], resource.attributes["k8s.namespace.name"]) where IsMatch(resource.attributes["k8s.namespace.name"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")
       - set(datapoint.attributes["mt.tenant"], ExtractPatterns(datapoint.attributes["mt.ns"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["tenant"]) where datapoint.attributes["mt.ns"] != nil
       - set(datapoint.attributes["mt.g.dc"], ExtractPatterns(datapoint.attributes["mt.ns"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["dc"]) where datapoint.attributes["mt.ns"] != nil
@@ -346,6 +394,9 @@ receivers:
           - field: spec.nodeName=${env:OTEL_K8S_NODE_NAME}
             label: app.kubernetes.io/component!=opentelemetry-collector
             role: pod
+        metric_relabel_configs:
+        - action: labeldrop
+          regex: k8s\..+
         relabel_configs:
         - action: keep
           regex: true
@@ -420,8 +471,11 @@ service:
       exporters:
       - otlp_http/platform-logs-central
       processors:
-      - k8s_attributes
+      - transform/pushed-claims-logs
+      - k8s_attributes/connection
+      - transform/pushed-namespace-logs
       - filter/platform-unattributed-logs
+      - k8s_attributes
       - resource_detection/env
       - resource/hostname
       - filter/platform-logs
@@ -433,8 +487,11 @@ service:
       exporters:
       - routing/tenant-logs
       processors:
-      - k8s_attributes
+      - transform/pushed-claims-logs
+      - k8s_attributes/connection
+      - transform/pushed-namespace-logs
       - filter/tenant-unattributed-logs
+      - k8s_attributes
       - resource_detection/env
       - resource/hostname
       - transform/tenant-logs
@@ -477,8 +534,11 @@ service:
       exporters:
       - otlp_http/platform-metrics-central
       processors:
-      - k8s_attributes
+      - transform/pushed-claims-metrics
+      - k8s_attributes/connection
+      - transform/pushed-namespace-metrics
       - filter/platform-unattributed-metrics
+      - k8s_attributes
       - resource_detection/env
       - resource/hostname
       - filter/platform-metrics
@@ -494,8 +554,11 @@ service:
       exporters:
       - routing/tenant-metrics
       processors:
-      - k8s_attributes
+      - transform/pushed-claims-metrics
+      - k8s_attributes/connection
+      - transform/pushed-namespace-metrics
       - filter/tenant-unattributed-metrics
+      - k8s_attributes
       - resource_detection/env
       - resource/hostname
       - transform/tenant-metrics

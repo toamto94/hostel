@@ -53,6 +53,10 @@
       source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
       regex: (.+)
       target_label: job
+  # Labels of `target_info` become resource attributes and could claim another pod.
+  metric_relabel_configs:
+    - action: labeldrop
+      regex: k8s\..+
 # This job is setup to scrape the node metrics on the same host as the daemonset
 # https://github.com/open-telemetry/opentelemetry-collector-contrib/issues/29053
 - job_name: node-exporter

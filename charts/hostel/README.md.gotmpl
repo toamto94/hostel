@@ -35,9 +35,14 @@ node-exporter.
   matching `tenantDestinations` entry; everything else goes to
   `platformExporters`. Tenant data never reaches platform exporters; tenant
   data without a destination is dropped and counted.
+- **Pushed data** belongs to the namespace of the pod that opened the connection.
+  Pod and namespace attributes set by the sender are replaced, and a `namespace`
+  label on pushed metrics does not select a tenant. A gateway that forwards data
+  of other pods is therefore seen as the sender of all of it.
 - **Pushed data without a known pod** is dropped, because it may belong to a
   tenant: the first OTLP pushes of a new pod, and pushes from host-network pods
-  or from outside the cluster, unless they set `k8s.namespace.name` themselves.
+  or from outside the cluster, unless they set `k8s.namespace.name` to a
+  namespace that is not a tenant namespace.
   The collector counts it in `otelcol_processor_filter_logs_filtered` and
   `otelcol_processor_filter_datapoints_filtered`, with a `filter` label
   containing `unattributed`.

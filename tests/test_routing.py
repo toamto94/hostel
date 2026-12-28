@@ -1,18 +1,21 @@
 """Runs the rendered config in the real Collector and checks where each item arrives.
 
-Components that need a Kubernetes API are removed, so namespaces come from the log
-file path or from the attributes sent here. Attribution by `k8s_attributes` and
-scraping are only covered in a cluster.
+Pushed data is attributed by the real `k8s_attributes` processor: a fake Kubernetes
+API lists one pod per loopback address, and `post` connects from that address. The
+other components that need a Kubernetes API are removed.
 """
 import gzip
+import http.client
 import json
 import re
 import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import yaml
@@ -30,6 +33,8 @@ def tenant(destination, org, env_dc):
 
 PLATFORM = ("platform", None, None)
 DROPPED = None
+# Loopback address without a pod.
+UNKNOWN = "127.0.2.1"
 
 
 def attributes(values):
@@ -86,6 +91,68 @@ def free_port():
         return s.getsockname()[1]
 
 
+def pod(namespace, ip, annotations=None, name="app"):
+    return {
+        "metadata": {
+            "name": name, "namespace": namespace, "uid": f"uid-{ip}", "resourceVersion": "1",
+            "annotations": annotations or {}, "labels": {"app.kubernetes.io/component": f"component-of-{namespace}"},
+        },
+        "spec": {"nodeName": "node", "containers": [{"name": "app", "image": "app:1"}]},
+        "status": {"phase": "Running", "podIP": ip, "podIPs": [{"ip": ip}], "startTime": "2026-01-01T00:00:00Z"},
+    }
+
+
+@pytest.fixture
+def kubernetes(tmp_path):
+    """Fake Kubernetes API that serves `server.pods` and empty lists of everything else."""
+    stopped = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            url = urlsplit(self.path)
+            query = parse_qs(url.query)
+            if "sendInitialEvents" in query:  # clients fall back to a plain list
+                return self.reply(422, {"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "Invalid", "code": 422})
+            if "watch" in query:  # nothing changes
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.flush()
+                stopped.wait()
+                return
+            resource = url.path.rsplit("/", 1)[-1]
+            version = "v1" if url.path.startswith("/api/") else "/".join(url.path.split("/")[2:4])
+            kind = {"pods": "Pod", "namespaces": "Namespace", "nodes": "Node", "replicasets": "ReplicaSet"}.get(resource, "Unknown")
+            items = server.pods if resource == "pods" else []
+            self.reply(200, {"kind": f"{kind}List", "apiVersion": version, "metadata": {"resourceVersion": "1"}, "items": items})
+
+        def reply(self, code, body):
+            raw = json.dumps(body).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.pods = []
+    server.kubeconfig = tmp_path / "kubeconfig"
+    server.kubeconfig.write_text(yaml.safe_dump({
+        "apiVersion": "v1", "kind": "Config", "current-context": "fake",
+        "clusters": [{"name": "fake", "cluster": {"server": f"http://127.0.0.1:{server.server_port}"}}],
+        "users": [{"name": "fake", "user": {}}],
+        "contexts": [{"name": "fake", "context": {"cluster": "fake", "user": "fake"}}],
+    }))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server
+    stopped.set()
+    server.shutdown()
+    server.server_close()
+
+
 def local_config(config, tmp_path):
     """Points in-cluster paths at tmp_path."""
     account, storage = tmp_path / "serviceaccount", tmp_path / "storage"
@@ -101,13 +168,16 @@ def local_config(config, tmp_path):
     return yaml.safe_load(text)
 
 
-def runnable_config(config, tmp_path, port):
-    """Removes what needs a Kubernetes API and exports to the local backend as JSON."""
+def runnable_config(config, tmp_path, port, keep=()):
+    """Removes what needs a Kubernetes API and exports to the local backend as JSON.
+
+    Components whose name starts with an entry of `keep` stay.
+    """
     config = local_config(config, tmp_path)
     service = config["service"]
 
     def removed(name):
-        return name.startswith(("k8s_", "prometheus/"))
+        return name.startswith(("k8s_", "prometheus/")) and not name.startswith(tuple(keep))
 
     for section in ("receivers", "processors", "extensions"):
         config[section] = {k: v for k, v in config[section].items() if not removed(k)}
@@ -115,6 +185,9 @@ def runnable_config(config, tmp_path, port):
     for pipeline in service["pipelines"].values():
         for section in ("receivers", "processors"):
             pipeline[section] = [c for c in pipeline[section] if not removed(c)]
+    for name, processor in config["processors"].items():
+        if name.startswith("k8s_attributes"):
+            processor["auth_type"] = "kubeConfig"
     config["processors"]["resource_detection/env"]["detectors"].remove("k8s_api")
     service["telemetry"] = {"metrics": {"level": "none"}}
     for name, exporter in config["exporters"].items():
@@ -125,12 +198,12 @@ def runnable_config(config, tmp_path, port):
 
 
 class Collector:
-    def __init__(self, binary, config, tmp_path):
+    def __init__(self, binary, config, tmp_path, env=None):
         path = tmp_path / "config.yaml"
         path.write_text(yaml.safe_dump(config))
         self.log = tmp_path / "collector.log"
         with self.log.open("w") as log:
-            self.process = subprocess.Popen([binary, f"--config=file:{path}"], stdout=log, stderr=log, env=ENV)
+            self.process = subprocess.Popen([binary, f"--config=file:{path}"], stdout=log, stderr=log, env={**ENV, **(env or {})})
         self.wait(lambda: "Everything is ready" in self.log.read_text())
 
     def wait(self, condition, timeout=30):
@@ -167,12 +240,17 @@ def check_delivery(collector, backend, expected, repeated=False):
         assert route == PLATFORM or not [k for k in keys if k.startswith("mt.")], f"{name} exports internal attributes"
 
 
-def post(port, signal, body):
-    request = urllib.request.Request(
-        f"http://127.0.0.1:{port}/v1/{signal}", json.dumps(body).encode(), {"Content-Type": "application/json"}
-    )
-    with urllib.request.urlopen(request, timeout=10) as response:
-        assert json.loads(response.read() or b"{}").get("partialSuccess", {}) == {}
+def post(port, signal, body, source="127.0.0.1"):
+    """Pushes OTLP/JSON from the loopback address `source`, i.e. as the pod with that IP."""
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10, source_address=(source, 0))
+    try:
+        connection.request("POST", f"/v1/{signal}", json.dumps(body), {"Content-Type": "application/json"})
+        response = connection.getresponse()
+        text = response.read()
+        assert response.status == 200, text
+        assert json.loads(text or b"{}").get("partialSuccess", {}) == {}
+    finally:
+        connection.close()
 
 
 @pytest.mark.parametrize("name", ["t-daemon", "t-logs"])
@@ -184,22 +262,53 @@ def test_full_config_is_valid(rendered, otelcol, tmp_path, name):
 
 
 @pytest.fixture
-def daemon(rendered, otelcol, backend, tmp_path):
-    config = runnable_config(rendered["t-daemon"]["config"], tmp_path, backend.server_port)
-    port = free_port()
-    config["receivers"]["otlp"]["protocols"] = {"http": {"endpoint": f"127.0.0.1:{port}"}}
-    telemetry = free_port()
-    config["service"]["telemetry"] = {"metrics": {"readers": [
-        {"pull": {"exporter": {"prometheus": {"host": "127.0.0.1", "port": telemetry}}}}
-    ]}}
-    collector = Collector(otelcol, config, tmp_path)
-    collector.port, collector.telemetry = port, telemetry
-    yield collector
-    collector.stop()
+def start_daemon(rendered, otelcol, backend, kubernetes, tmp_path):
+    """Starts the daemon Collector in a cluster with the given pods."""
+    if sys.platform != "linux":
+        pytest.skip("only Linux can connect from any loopback address")
+    started = []
+
+    def start(pods):
+        kubernetes.pods = pods
+        config = runnable_config(rendered["t-daemon"]["config"], tmp_path, backend.server_port, keep=["k8s_attributes"])
+        port, telemetry = free_port(), free_port()
+        config["receivers"]["otlp"]["protocols"] = {"http": {"endpoint": f"127.0.0.1:{port}"}}
+        config["service"]["telemetry"] = {"metrics": {"readers": [
+            {"pull": {"exporter": {"prometheus": {"host": "127.0.0.1", "port": telemetry}}}}
+        ]}}
+        # Wait for the pods, so that no push arrives before its pod is known.
+        for processor in config["processors"]:
+            if processor.startswith("k8s_attributes"):
+                config["processors"][processor]["wait_for_metadata"] = True
+        collector = Collector(otelcol, config, tmp_path, {"KUBECONFIG": str(kubernetes.kubeconfig)})
+        started.append(collector)
+        collector.port, collector.telemetry = port, telemetry
+        return collector
+
+    yield start
+    for collector in started:
+        collector.stop()
 
 
-def test_otlp_metrics_reach_only_their_tenant(daemon, backend):
-    # marker: (resource namespace, data point attributes, expected route)
+def push(daemon, signal, marker, source, resource=None, labels=None):
+    """Pushes one item. `resource` is a dict, or a list of pairs to send a key twice."""
+    pairs = resource.items() if isinstance(resource, dict) else resource or []
+    sender = {"attributes": [{"key": k, "value": {"stringValue": v}} for k, v in pairs]}
+    if signal == "logs":
+        record = {"body": {"stringValue": marker}, "attributes": attributes(labels or {})}
+        body = {"resourceLogs": [{"resource": sender, "scopeLogs": [{"logRecords": [record]}]}]}
+    else:
+        point = {"asDouble": 1, "timeUnixNano": str(time.time_ns()), "attributes": attributes({"marker": marker, **(labels or {})})}
+        body = {"resourceMetrics": [{"resource": sender, "scopeMetrics": [{"metrics": [{"name": "m", "gauge": {"dataPoints": [point]}}]}]}]}
+    post(daemon.port, signal, body, source)
+
+
+def pods_by_namespace(namespaces):
+    return {ns: f"127.0.1.{i}" for i, ns in enumerate(namespaces, 1)}
+
+
+def test_otlp_metrics_reach_only_their_tenant(start_daemon, backend):
+    # marker: (namespace of the pod, data point attributes, expected route)
     cases = {
         "dev": (DEV, {}, tenant("dev-dc1", "id001", "dev/dc1")),
         "same-tenant-other-env": ("id001-shop-qa-dc1", {}, tenant("dev-dc1", "id001", "qa/dc1")),
@@ -208,6 +317,8 @@ def test_otlp_metrics_reach_only_their_tenant(daemon, backend):
         "resource-beats-label": (PROD, {"namespace": DEV}, tenant("prod-dc1", "id002", "prod/dc1")),
         "forged-internal-attributes": (PROD, {"mt.ns": DEV, "mt.tenant": "id001", "mt.g.env": "dev"}, tenant("prod-dc1", "id002", "prod/dc1")),
         "platform-forges-tenant": ("kube-system", {"mt.ns": DEV, "mt.tenant": "id001"}, PLATFORM),
+        # The label is only trusted on scraped metrics.
+        "platform-forges-label": ("kube-system", {"namespace": DEV}, DROPPED),
         "no-destination": ("id004-shop-dev-dc2", {}, DROPPED),
         "platform-namespace": ("kube-system", {}, PLATFORM),
         # Not tied to a pod: may belong to any tenant, so a `namespace` label does not count.
@@ -215,16 +326,86 @@ def test_otlp_metrics_reach_only_their_tenant(daemon, backend):
         "unattributed-with-label": (None, {"namespace": PROD}, DROPPED),
         "not-fully-matching": ("id001-shop-dev-dc1-extra", {}, PLATFORM),
     }
-    post(daemon.port, "metrics", {"resourceMetrics": [
-        {
-            "resource": {"attributes": attributes({"k8s.namespace.name": namespace} if namespace else {})},
-            "scopeMetrics": [{"metrics": [{"name": "m", "gauge": {"dataPoints": [
-                {"asDouble": 1, "timeUnixNano": str(time.time_ns()), "attributes": attributes({"marker": marker, **labels})}
-            ]}}]}],
-        }
-        for marker, (namespace, labels, _) in cases.items()
-    ]})
+    ips = pods_by_namespace({namespace for namespace, _, _ in cases.values() if namespace})
+    daemon = start_daemon([pod(namespace, ip) for namespace, ip in ips.items()])
+    for marker, (namespace, labels, _) in cases.items():
+        push(daemon, "metrics", marker, ips.get(namespace, UNKNOWN), labels=labels)
     check_delivery(daemon, backend, {marker: route for marker, (_, _, route) in cases.items()})
+
+
+@pytest.mark.parametrize("signal", ["metrics", "logs"])
+def test_pushed_claims_do_not_change_the_tenant(start_daemon, backend, signal):
+    """A pod cannot pose as a pod of another namespace, whatever it sends."""
+    attacker, victim, platform, annotated = "127.0.1.1", "127.0.1.2", "127.0.1.3", "127.0.1.4"
+    own = tenant("dev-dc1", "id003", "dev/dc1")
+    victim_pod = {"k8s.pod.name": "victim", "k8s.namespace.name": DEV}
+    # marker: (source address, resource attributes, expected route)
+    cases = {
+        "namespace": (attacker, {"k8s.namespace.name": DEV}, own),
+        "pod-uid": (attacker, {"k8s.pod.uid": f"uid-{victim}"}, own),
+        "pod-ip": (attacker, {"k8s.pod.ip": victim}, own),
+        "pod-name": (attacker, victim_pod, own),
+        "pod-name-and-node": (attacker, {**victim_pod, "k8s.node.name": "node"}, own),
+        "key-sent-twice": (attacker, [("k8s.namespace.name", DEV), ("k8s.namespace.name", DEV)], own),
+        "claims-platform": (attacker, {"k8s.namespace.name": "kube-system"}, own),
+        "internal-attributes": (attacker, {"mt.ns": DEV, "mt.claimed": "kube-system"}, own),
+        "own-identity": (victim, {**victim_pod, "k8s.pod.uid": f"uid-{victim}"}, tenant("dev-dc1", "id001", "dev/dc1")),
+        "platform-claims-tenant": (platform, {"k8s.namespace.name": DEV}, PLATFORM),
+        # `resource.opentelemetry.io/` annotations become resource attributes.
+        "pod-annotation": (annotated, {}, own),
+        # No known pod: host network, outside the cluster, or a pod that just started.
+        "unknown-claims-tenant": (UNKNOWN, {"k8s.namespace.name": DEV}, DROPPED),
+        "unknown-claims-pod": (UNKNOWN, {"k8s.pod.uid": f"uid-{victim}"}, DROPPED),
+        "unknown-claims-platform": (UNKNOWN, {"k8s.namespace.name": "kube-system"}, PLATFORM),
+        "unknown-claims-internal": (UNKNOWN, {"mt.claimed": "kube-system"}, DROPPED),
+    }
+    daemon = start_daemon([
+        pod("id003-shop-dev-dc1", attacker),
+        pod(DEV, victim, name="victim"),
+        pod("kube-system", platform),
+        pod("id003-shop-dev-dc1", annotated, {"resource.opentelemetry.io/k8s.namespace.name": DEV}),
+    ])
+    for marker, (source, resource, _) in cases.items():
+        push(daemon, signal, marker, source, resource)
+    if signal == "metrics":  # an unverified platform claim does not make the label trusted
+        cases["unknown-claims-platform-and-label"] = (UNKNOWN, {}, DROPPED)
+        push(daemon, signal, "unknown-claims-platform-and-label", UNKNOWN, {"k8s.namespace.name": "kube-system"}, {"namespace": DEV})
+    check_delivery(daemon, backend, {marker: route for marker, (_, _, route) in cases.items()})
+
+
+def test_scraped_pod_cannot_claim_another_namespace(rendered, otelcol, backend, kubernetes, tmp_path):
+    """Labels of `target_info` become resource attributes, which must not hold another identity."""
+    page = (
+        "# TYPE target_info gauge\n"
+        f'target_info{{"k8s.namespace.name"="{DEV}","k8s.pod.uid"="uid-of-victim"}} 1\n'
+        "# TYPE m gauge\n"
+        f'm{{marker="scraped",namespace="{DEV}"}} 1\n'
+    )
+
+    class Target(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; version=0.0.4")
+            self.end_headers()
+            self.wfile.write(page.encode())
+
+        def log_message(self, *args):
+            pass
+
+    target = ThreadingHTTPServer(("127.0.0.1", 0), Target)
+    threading.Thread(target=target.serve_forever, daemon=True).start()
+    kubernetes.pods = [pod(PROD, "127.0.0.1", {"prometheus.io/scrape": "true", "prometheus.io/port": str(target.server_port)})]
+    config = runnable_config(rendered["t-daemon"]["config"], tmp_path, backend.server_port, keep=["k8s_attributes", "prometheus/pod_annotations"])
+    config["receivers"]["otlp"]["protocols"] = {"http": {"endpoint": f"127.0.0.1:{free_port()}"}}
+    [job] = config["receivers"]["prometheus/pod_annotations"]["config"]["scrape_configs"]
+    job.update(scrape_interval="1s", scrape_timeout="1s")
+    job["kubernetes_sd_configs"][0]["kubeconfig_file"] = str(kubernetes.kubeconfig)
+    collector = Collector(otelcol, config, tmp_path, {"KUBECONFIG": str(kubernetes.kubeconfig)})
+    try:
+        check_delivery(collector, backend, {"scraped": tenant("prod-dc1", "id002", "prod/dc1")}, repeated=True)
+    finally:
+        target.shutdown()
+        target.server_close()
 
 
 def test_scraped_metrics_are_split_by_namespace_label(rendered, otelcol, backend, tmp_path):
@@ -259,11 +440,10 @@ def test_scraped_metrics_are_split_by_namespace_label(rendered, otelcol, backend
         target.server_close()
 
 
-def test_unattributed_pushes_are_dropped_and_counted(daemon, backend):
-    post(daemon.port, "logs", {"resourceLogs": [{"scopeLogs": [{"logRecords": [{"body": {"stringValue": "unattributed"}}]}]}]})
-    post(daemon.port, "metrics", {"resourceMetrics": [{"scopeMetrics": [{"metrics": [{"name": "m", "gauge": {"dataPoints": [
-        {"asDouble": 1, "attributes": attributes({"marker": "unattributed"})}
-    ]}}]}]}]})
+def test_unattributed_pushes_are_dropped_and_counted(start_daemon, backend):
+    daemon = start_daemon([])
+    for signal in ("logs", "metrics"):
+        push(daemon, signal, "unattributed", UNKNOWN)
     with urllib.request.urlopen(f"http://127.0.0.1:{daemon.telemetry}/metrics", timeout=10) as response:
         metrics = response.read().decode()
     for path in ("platform", "tenant"):
@@ -283,15 +463,12 @@ LOG_CASES = {
 }
 
 
-def test_otlp_logs_reach_only_their_tenant(daemon, backend):
-    forged = attributes({"mt.ns": PROD, "mt.tenant": "id999", "mt.g.env": "prod"})
-    post(daemon.port, "logs", {"resourceLogs": [
-        {
-            "resource": {"attributes": attributes({"k8s.namespace.name": namespace})},
-            "scopeLogs": [{"logRecords": [{"body": {"stringValue": namespace}, "attributes": forged}]}],
-        }
-        for namespace, route in LOG_CASES.items()
-    ]})
+def test_otlp_logs_reach_only_their_tenant(start_daemon, backend):
+    forged = {"mt.ns": PROD, "mt.tenant": "id999", "mt.g.env": "prod"}
+    ips = pods_by_namespace(LOG_CASES)
+    daemon = start_daemon([pod(namespace, ip) for namespace, ip in ips.items()])
+    for namespace, ip in ips.items():
+        push(daemon, "logs", namespace, ip, labels=forged)
     check_delivery(daemon, backend, LOG_CASES)
 
 

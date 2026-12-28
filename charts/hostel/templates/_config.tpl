@@ -977,4 +977,8 @@ receivers:
               source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
               regex: (.+)
               target_label: job
+          # Labels of `target_info` become resource attributes and could claim another pod.
+          metric_relabel_configs:
+            - action: labeldrop
+              regex: k8s\..+
 {{- end }}
