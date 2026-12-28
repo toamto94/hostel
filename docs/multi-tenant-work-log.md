@@ -2,7 +2,7 @@
 
 ## Resume here
 
-Last updated: 2026-12-27.
+Last updated: 2026-12-28.
 
 **Current phase:** metrics and logs are complete end to end: Prometheus-native
 metric sources, container log files (dedicated `logs` daemonset), OTLP and
@@ -14,7 +14,8 @@ per tenant), `tenantDestinations` with per-signal exporters and per-exporter
 (see "Local validation recipe"), not yet in a cluster.
 
 **Next action (proposed order, not yet confirmed by Tom; see "Status assessment"):** 1. automated tests
-(render golden files plus an end-to-end test on kind in CI); 2. real cluster
+(render and local routing tests done, see `tests/`; the end-to-end test on kind
+in CI is pending); 2. real cluster
 test (operator 0.162 with collector 0.167, RBAC, root log collector, events,
 KSM/node-exporter); 3. resource hardening (`memory_limiter` first in every
 pipeline, resource limits, replace deprecated `batch`, drop the redundant base
@@ -31,8 +32,7 @@ presets are untested.
 **Known gaps to decide:** a regex reusing a group name across alternatives
 is accepted but yields wrong (empty) variables; namespaces that do not fully
 match the selector go to the platform backend (a separate guard selector was
-offered, not decided). All commits and the `upstream` branch are local only;
-nothing is pushed to `origin`.
+offered, not decided).
 
 Agent instructions and working agreements: `AGENTS.md` (repository root).
 Read this document first when resuming. Update the status, decisions, unresolved
@@ -100,7 +100,7 @@ upstream chart. The upstream base is recorded in the `Chart.yaml` annotations.
     script restores it after merging and regenerates it when helm-docs is
     installed. `Chart.yaml` `home` and `sources` are also fork-owned.
 - After every sync, re-run the platform metrics render checks (see session
-  history). Automated render regression tests are still missing.
+  history) and the tests in `tests/`, and review the golden file diff.
 
 ## Goal and scope
 
@@ -881,3 +881,21 @@ Assessment (asked by Tom: which approach is better):
   regenerates the README. Tested in throwaway clones: no-op sync to 0.29.1
   (up to date, clean) and a merge to 0.29.0 (Chart.yaml and README conflicts
   resolved automatically, fork fields kept, `upstream-version` updated).
+
+### 2026-12-28 - Automated render and routing tests
+
+- Added `tests/` (pytest) and `.github/workflows/tests.yaml`:
+  - `test_render.py`: `ci/` samples and the README quick start render; defaults
+    add no tenant pipelines; invalid values fail with the expected message;
+    golden files of both collector configs (`tests/golden`).
+  - `test_routing.py`: rendered configs pass `otelcol-contrib validate`, then run
+    in the real Collector against a local HTTP backend. Every OTLP metric, OTLP
+    log and container log line must arrive exactly once at the expected
+    destination with the expected headers, or not at all.
+- Validation: all tests pass locally with Helm 3.19.0 and otelcol-contrib
+  0.167.0. Deliberately breaking the template (removing the `mt.*` cleanup, the
+  platform label filter, partitioning, regex anchoring, or combining match
+  variables with `or`) makes the routing tests fail in each case.
+- Not covered: `k8s_attributes`, Kubernetes events, scraping, RBAC and the
+  operator (need a cluster), `tenantMetadata`/Kafka delivery, and the known
+  duplicate group name gap.
