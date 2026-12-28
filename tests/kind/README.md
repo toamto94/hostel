@@ -51,16 +51,7 @@ curl -G -H 'X-Scope-OrgID: id001' http://localhost:30201/prometheus/api/v1/query
 
 ## Known failures
 
-Chart bugs found with this setup, not yet fixed (2026-12-28):
+Found with this setup, not yet fixed (2026-12-28):
 
-- **Tenant data reaches the platform org when a pod starts.** The first OTLP
-  push of a new pod arrives before the collector knows the pod. It then gets
-  the collector's own namespace and goes to `platform`. `verify` therefore
-  reports "pushed OTLP logs/metrics" as failed for five minutes after probe
-  pods start. `verify --window 1m` shows the state after start-up.
-- **Annotated pods without an `app.kubernetes.io/name` label lose all scraped
-  metrics.** The chart's scrape job blanks the `job` label and the collector
-  drops the data. The probe pods set the label to avoid this; remove it from
-  `workloads.yaml` to reproduce.
 - **The chart needs cert-manager by default**, so a plain install fails without
   it. `hostel-values.yaml` uses a generated certificate instead.

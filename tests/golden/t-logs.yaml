@@ -45,11 +45,21 @@ processors:
     log_conditions:
     - conditions:
       - IsMatch(resource.attributes["k8s.namespace.name"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")
+  filter/platform-unattributed-logs:
+    error_mode: ignore
+    log_conditions:
+    - conditions:
+      - resource.attributes["k8s.namespace.name"] == nil and otelcol.client.addr != nil and otelcol.client.addr != ""
   filter/tenant-logs:
     error_mode: ignore
     log_conditions:
     - conditions:
       - log.attributes["mt.ns"] == nil
+  filter/tenant-unattributed-logs:
+    error_mode: ignore
+    log_conditions:
+    - conditions:
+      - resource.attributes["k8s.namespace.name"] == nil and otelcol.client.addr != nil and otelcol.client.addr != ""
   k8s_attributes:
     extract:
       labels:
@@ -176,6 +186,7 @@ service:
       - otlp_http/platform-logs-central
       processors:
       - k8s_attributes
+      - filter/platform-unattributed-logs
       - resource_detection/env
       - resource/hostname
       - filter/platform-logs
@@ -187,6 +198,7 @@ service:
       - routing/tenant-logs
       processors:
       - k8s_attributes
+      - filter/tenant-unattributed-logs
       - resource_detection/env
       - resource/hostname
       - transform/tenant-logs

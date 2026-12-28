@@ -6,6 +6,7 @@ scraping are only covered in a cluster.
 """
 import gzip
 import json
+import re
 import socket
 import subprocess
 import threading
@@ -17,7 +18,8 @@ import pytest
 import yaml
 
 SERVICE_ACCOUNT = "/var/run/secrets/kubernetes.io/serviceaccount"
-ENV = {"OTEL_K8S_NODE_NAME": "node", "OTEL_K8S_NODE_IP": "127.0.0.1", "K8S_NODE_NAME": "node", "PATH": "/usr/bin:/bin"}
+# As in a pod: the collector's own namespace, which `resource_detection` adds to data without one.
+ENV = {"OTEL_RESOURCE_ATTRIBUTES": "k8s.namespace.name=hostel", "OTEL_K8S_NODE_NAME": "node", "OTEL_K8S_NODE_IP": "127.0.0.1", "K8S_NODE_NAME": "node", "PATH": "/usr/bin:/bin"}
 
 DEV, PROD = "id001-shop-dev-dc1", "id002-shop-prod-dc1"
 
@@ -44,9 +46,9 @@ def items(body):
         for scope in resource["scopeMetrics"]:
             for metric in scope["metrics"]:
                 for point in metric["gauge"]["dataPoints"]:
-                    keys = {a["key"] for a in point.get("attributes", [])}
-                    marker = next(a["value"]["stringValue"] for a in point["attributes"] if a["key"] == "marker")
-                    yield marker, keys
+                    labels = {a["key"]: a["value"]["stringValue"] for a in point.get("attributes", [])}
+                    if "marker" in labels:  # scrapes also add series such as `up`
+                        yield labels["marker"], set(labels)
 
 
 @pytest.fixture
@@ -148,7 +150,7 @@ class Collector:
             raise
 
 
-def check_delivery(collector, backend, expected):
+def check_delivery(collector, backend, expected, repeated=False):
     delivered = {name for name, route in expected.items() if route}
     try:
         collector.wait(lambda: delivered <= {name for name, _, _ in list(backend.received)})
@@ -156,6 +158,8 @@ def check_delivery(collector, backend, expected):
         code = collector.stop()
     assert code == 0, collector.log.read_text()[-4000:]
     actual = sorted((name, route) for name, route, _ in backend.received)
+    if repeated:  # scraped more than once
+        actual = sorted(set(actual))
     # Exactly once each: a leak or a duplicate shows up as an extra entry.
     assert actual == sorted((name, route) for name, route in expected.items() if route)
     for name, route, keys in backend.received:
@@ -184,8 +188,12 @@ def daemon(rendered, otelcol, backend, tmp_path):
     config = runnable_config(rendered["t-daemon"]["config"], tmp_path, backend.server_port)
     port = free_port()
     config["receivers"]["otlp"]["protocols"] = {"http": {"endpoint": f"127.0.0.1:{port}"}}
+    telemetry = free_port()
+    config["service"]["telemetry"] = {"metrics": {"readers": [
+        {"pull": {"exporter": {"prometheus": {"host": "127.0.0.1", "port": telemetry}}}}
+    ]}}
     collector = Collector(otelcol, config, tmp_path)
-    collector.port = port
+    collector.port, collector.telemetry = port, telemetry
     yield collector
     collector.stop()
 
@@ -197,13 +205,14 @@ def test_otlp_metrics_reach_only_their_tenant(daemon, backend):
         "same-tenant-other-env": ("id001-shop-qa-dc1", {}, tenant("dev-dc1", "id001", "qa/dc1")),
         "same-destination-other-tenant": ("id003-shop-dev-dc1", {}, tenant("dev-dc1", "id003", "dev/dc1")),
         "prod": (PROD, {}, tenant("prod-dc1", "id002", "prod/dc1")),
-        "label-only": (None, {"namespace": PROD}, tenant("prod-dc1", "id002", "prod/dc1")),
         "resource-beats-label": (PROD, {"namespace": DEV}, tenant("prod-dc1", "id002", "prod/dc1")),
         "forged-internal-attributes": (PROD, {"mt.ns": DEV, "mt.tenant": "id001", "mt.g.env": "dev"}, tenant("prod-dc1", "id002", "prod/dc1")),
         "platform-forges-tenant": ("kube-system", {"mt.ns": DEV, "mt.tenant": "id001"}, PLATFORM),
         "no-destination": ("id004-shop-dev-dc2", {}, DROPPED),
         "platform-namespace": ("kube-system", {}, PLATFORM),
-        "no-namespace": (None, {}, PLATFORM),
+        # Not tied to a pod: may belong to any tenant, so a `namespace` label does not count.
+        "unattributed": (None, {}, DROPPED),
+        "unattributed-with-label": (None, {"namespace": PROD}, DROPPED),
         "not-fully-matching": ("id001-shop-dev-dc1-extra", {}, PLATFORM),
     }
     post(daemon.port, "metrics", {"resourceMetrics": [
@@ -218,14 +227,50 @@ def test_otlp_metrics_reach_only_their_tenant(daemon, backend):
     check_delivery(daemon, backend, {marker: route for marker, (_, _, route) in cases.items()})
 
 
-def test_mixed_metric_is_split_per_tenant(daemon, backend):
-    """One metric with data points of several namespaces, as from kube-state-metrics."""
-    cases = {DEV: tenant("dev-dc1", "id001", "dev/dc1"), PROD: tenant("prod-dc1", "id002", "prod/dc1"), "kube-system": PLATFORM}
+def test_scraped_metrics_are_split_by_namespace_label(rendered, otelcol, backend, tmp_path):
+    """One target with series of several namespaces, like kube-state-metrics, and one of none."""
+    cases = {DEV: tenant("dev-dc1", "id001", "dev/dc1"), PROD: tenant("prod-dc1", "id002", "prod/dc1"), "kube-system": PLATFORM, "": PLATFORM}
+    page = "# TYPE m gauge\n" + "".join(f'm{{marker="{ns or "node"}",namespace="{ns}"}} 1\n' for ns in cases)
+
+    class Target(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; version=0.0.4")
+            self.end_headers()
+            self.wfile.write(page.encode())
+
+        def log_message(self, *args):
+            pass
+
+    target = ThreadingHTTPServer(("127.0.0.1", 0), Target)
+    threading.Thread(target=target.serve_forever, daemon=True).start()
+    config = runnable_config(rendered["t-daemon"]["config"], tmp_path, backend.server_port)
+    config["receivers"]["otlp"]["protocols"] = {"http": {"endpoint": f"127.0.0.1:{free_port()}"}}
+    config["receivers"]["prometheus/test"] = {"config": {"scrape_configs": [{
+        "job_name": "test", "honor_labels": True, "scrape_interval": "1s", "scrape_timeout": "1s",
+        "static_configs": [{"targets": [f"127.0.0.1:{target.server_port}"]}],
+    }]}}
+    for name in ("metrics/platform", "metrics/tenant"):
+        config["service"]["pipelines"][name]["receivers"].append("prometheus/test")
+    try:
+        check_delivery(Collector(otelcol, config, tmp_path), backend, {ns or "node": r for ns, r in cases.items()}, repeated=True)
+    finally:
+        target.shutdown()
+        target.server_close()
+
+
+def test_unattributed_pushes_are_dropped_and_counted(daemon, backend):
+    post(daemon.port, "logs", {"resourceLogs": [{"scopeLogs": [{"logRecords": [{"body": {"stringValue": "unattributed"}}]}]}]})
     post(daemon.port, "metrics", {"resourceMetrics": [{"scopeMetrics": [{"metrics": [{"name": "m", "gauge": {"dataPoints": [
-        {"asDouble": 1, "timeUnixNano": str(time.time_ns()), "attributes": attributes({"marker": ns, "namespace": ns})}
-        for ns in cases
+        {"asDouble": 1, "attributes": attributes({"marker": "unattributed"})}
     ]}}]}]}]})
-    check_delivery(daemon, backend, cases)
+    with urllib.request.urlopen(f"http://127.0.0.1:{daemon.telemetry}/metrics", timeout=10) as response:
+        metrics = response.read().decode()
+    for path in ("platform", "tenant"):
+        for signal, counter in (("logs", "logs"), ("metrics", "datapoints")):
+            pattern = rf'^otelcol_processor_filter_{counter}_filtered\S*{{[^}}]*filter="filter/{path}-unattributed-{signal}"[^}}]*}} 1$'
+            assert re.search(pattern, metrics, re.M), pattern
+    check_delivery(daemon, backend, {"unattributed": DROPPED})
 
 
 LOG_CASES = {

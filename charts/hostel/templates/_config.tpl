@@ -975,5 +975,6 @@ receivers:
               action: drop
             - action: replace
               source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+              regex: (.+)
               target_label: job
 {{- end }}
