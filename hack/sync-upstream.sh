@@ -105,7 +105,7 @@ git add "$CHART_DIR/Chart.yaml"
 git checkout --quiet HEAD -- "$CHART_DIR/README.md"
 if command -v helm-docs >/dev/null; then
   helm-docs --chart-search-root charts --chart-to-generate "$CHART_DIR" \
-    --skip-version-footer --log-level warning
+    --skip-version-footer --log-level error
 else
   echo "warning: helm-docs not found; regenerate $CHART_DIR/README.md before releasing" >&2
 fi
