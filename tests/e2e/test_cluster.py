@@ -100,7 +100,7 @@ def find_leaks(verify, checks, window):
     ]
 
 
-@pytest.mark.xfail(reason="chart bug: the first OTLP push of a new pod goes to the platform org")
+@pytest.mark.xfail(raises=AssertionError, reason="chart bug: the first OTLP push of a new pod goes to the platform org")
 def test_new_pod_does_not_leak_while_starting(verify, new_tenant):
     assert find_leaks(verify, new_tenant[0], "5m") == []
 

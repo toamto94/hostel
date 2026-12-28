@@ -14,8 +14,7 @@ per tenant), `tenantDestinations` with per-signal exporters and per-exporter
 (see "Local validation recipe"), not yet in a cluster.
 
 **Next action (proposed order, not yet confirmed by Tom; see "Status assessment"):** 1. automated tests
-(render and local routing tests done, see `tests/`; the end-to-end test on kind
-in CI is pending); 2. real cluster
+(done: render, local routing and kind end-to-end tests, see `tests/`); 2. real cluster
 test (operator 0.162 with collector 0.167, RBAC, root log collector, events,
 KSM/node-exporter); 3. resource hardening (`memory_limiter` first in every
 pipeline, resource limits, replace deprecated `batch`, drop the redundant base
@@ -899,3 +898,20 @@ Assessment (asked by Tom: which approach is better):
 - Not covered: `k8s_attributes`, Kubernetes events, scraping, RBAC and the
   operator (need a cluster), `tenantMetadata`/Kafka delivery, and the known
   duplicate group name gap.
+
+### 2026-12-28 - End-to-end tests on kind in CI
+
+- `tests/e2e/test_cluster.py` and `.github/workflows/e2e.yaml` create the
+  `tests/kind` cluster and check that every probe signal reaches only its own
+  backend, and that a tenant namespace added at runtime is routed without
+  restarting a collector. Both pass on GitHub Actions (about 5 minutes).
+- Known failures, marked `xfail`:
+  - The first OTLP push of a new pod reaches the platform org. The collector's
+    `OTEL_RESOURCE_ATTRIBUTES` carries its own namespace, which
+    `resource_detection/env` adds to data that has none. Data without any
+    namespace also goes to the platform exporters, so the fix must decide what
+    happens to pushed data that cannot be attributed.
+  - `prometheus/pod_annotations` sets an empty `job` for pods without an
+    `app.kubernetes.io/name` label, so all their scraped metrics are lost.
+- Not covered: Kubernetes events, backend outages, load, and OTLP senders that
+  claim another pod's identity.
