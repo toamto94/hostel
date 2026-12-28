@@ -66,6 +66,7 @@ OTELCOL=/path/to/otelcol-contrib python -m pytest tests
 
 `tests/test_render.py` checks `helm template` output; `tests/test_routing.py`
 runs the rendered config in the real Collector (skipped without `OTELCOL`).
+Its OTLP tests need Linux, because each fake pod has its own loopback address.
 After an intended change to the generated Collector config, or an upstream
 sync, regenerate `tests/golden` with `UPDATE_GOLDEN=1` and review the diff.
 CI runs the same command (`.github/workflows/tests.yaml`).

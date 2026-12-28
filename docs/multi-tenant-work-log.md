@@ -15,7 +15,8 @@ per tenant), `tenantDestinations` with per-signal exporters and per-exporter
 
 **Next action (proposed order, not yet confirmed by Tom; see "Status assessment"):** 1. automated tests
 (done: render, local routing and kind end-to-end tests, see `tests/`); 2. fix the
-chart bugs found by the first cluster run (see session history); 3. resource hardening (`memory_limiter` first in every
+chart bugs found by the first cluster run and tenant spoofing (done, see session
+history); 3. resource hardening (`memory_limiter` first in every
 pipeline, resource limits, replace deprecated `batch`, drop the redundant base
 pipelines); 4. per-tenant isolation. Later, optional step 2 of the tenant
 model: a controller as dynamic source of `tenantDestinations`.
@@ -195,9 +196,8 @@ Implemented:
 
 Known gaps / risks to revisit:
 
-- OTLP senders can set `k8s.namespace.name` themselves. Confirm that
-  `k8s_attributes` overrides it; otherwise a tenant could push data into the
-  platform backend.
+- OTLP senders can set `k8s.namespace.name` themselves. Confirmed and fixed on
+  2026-12-28 (see "Take the tenant of pushed data from the connection").
 - Only the `namespace` data point label is checked. Sources using other labels,
   e.g. `exported_namespace` from kube-state-metrics with `honor_labels`, are
   not yet covered.
@@ -446,8 +446,8 @@ Weaknesses, in priority order:
 4. Tenant isolation: tenants routed to the same destination share one
    exporter queue, so one noisy tenant or slow backend delays the others; no
    per-tenant rate or cardinality limits.
-5. Security: unverified whether `k8s_attributes` overwrites a
-   `k8s.namespace.name` set by OTLP senders; upstream collector ClusterRole
+5. Security: `k8s_attributes` does not overwrite a `k8s.namespace.name` set by
+   OTLP senders (fixed on 2026-12-28); upstream collector ClusterRole
    reads Secrets; kubelet scrapes use `insecure_skip_verify`.
 6. Small items: duplicate named groups across regex alternatives (see "Resume
    here"); no user-facing getting-started documentation.
@@ -965,6 +965,37 @@ Assessment (asked by Tom: which approach is better):
   label, and the end-to-end checks include the time while pods start.
 - Not solved: a sender that claims another namespace or pod in its resource
   attributes is still believed.
+
+### 2026-12-28 - Take the tenant of pushed data from the connection
+
+- Reproduced with the real 0.167.0 Collector and `k8s_attributes` against a fake
+  Kubernetes API. A pod reached another tenant's backend by
+  - setting `k8s.namespace.name`: `k8s_attributes` never overwrites attributes;
+  - setting another pod's `k8s.pod.uid`, `k8s.pod.ip` or name: the pod
+    association looks at them before the connection;
+  - its own annotation `resource.opentelemetry.io/k8s.namespace.name`
+    (`otel_annotations: true`), which replaces the extracted namespace even when
+    the connection identifies the pod;
+  - `target_info{"k8s.namespace.name"="..."}` on a scraped page: the Prometheus
+    receiver copies these labels over the discovered resource attributes;
+  - a data point label `namespace`, if pushed from a non-tenant namespace.
+- Fix for pushed data: `addPushedIdentity` (`_multitenant.tpl`, replaces
+  `addUnattributedFilter`) puts four processors first, see its comment. Moving
+  `connection` to the top of the pod association is not enough, because of the
+  first and third point. The separate `k8s_attributes/connection` extracts only
+  the namespace, so no label or annotation setting can influence it. Collectors
+  that receive no pushed data (`logs`) do not get these processors.
+- Cost: four more pod watches per node, limited to the node's own pods.
+- Fix for scraped pods: `labeldrop` of `k8s\..+` in the annotated pods job.
+- The `namespace` data point label only counts on scraped metrics.
+- Senders without a known pod may claim a non-tenant namespace, not a tenant one.
+- Consequence: a gateway that forwards data of other pods to the daemon is seen
+  as the sender of all of it. Trusted forwarders would need a new setting.
+- `delete_key` removes only the first of two equal OTLP keys; use
+  `delete_matching_keys` for anything security relevant.
+- Not covered: custom scrape configs and tenant ServiceMonitors (`target_info`,
+  `honorLabels`); a pod's first pushes from an address that a finished pod
+  still holds in the API; traces, which have no tenant path.
 
 ### 2026-12-28 - Install without cert-manager by default
 

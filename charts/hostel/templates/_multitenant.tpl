@@ -101,32 +101,92 @@ Returns the processor list with `insert` placed before the first batch processor
 {{- end }}
 
 {{/*
-Adds a filter that drops pushed data without a namespace, i.e. data that
-`k8s_attributes` could not tie to a pod, such as the first pushes of a new pod.
-It may belong to a tenant, so it must reach neither path. It has to run directly
-after `k8s_attributes`: `resource_detection` later adds the collector's own
-namespace. Only pushed data has a client address, so scraped metrics, events and
-log files are not affected. The filter processor counts what it drops, per filter
-name. Returns `processors` with the filter. Args: config, processors, signal, path.
+OTTL condition for pushed data: only pushed data has a client address, so it does
+not hold for scraped metrics, events and log files.
 */}}
-{{- define "opentelemetry-kube-stack.collector.addUnattributedFilter" -}}
+{{- define "opentelemetry-kube-stack.pushedCondition" -}}
+otelcol.client.addr != nil and otelcol.client.addr != ""
+{{- end }}
+
+{{/*
+Makes the connection the only source of the namespace of pushed data. Senders are
+free to set any resource attribute, `k8s_attributes` looks pods up by those
+attributes and never overwrites them, and a pod annotation can replace the
+namespace it extracts. So these processors run before all others:
+1. `transform/pushed-claims-*` removes every attribute that identifies a pod.
+2. `<k8s_attributes>/connection` sets the namespace from the client address only.
+3. `transform/pushed-namespace-*` accepts a claimed namespace if there is no known
+   pod (host network, outside the cluster) and it is not a tenant namespace.
+4. `filter/<path>-unattributed-*` drops and counts what still has no namespace, such
+   as the first pushes of a new pod. It must run before `resource_detection`, which
+   adds the collector's own namespace.
+Not needed if all receivers only collect. Returns the new processor list. Args:
+collector, receivers, processors, signal, path, tenantNamespaceRegex.
+*/}}
+{{- define "opentelemetry-kube-stack.collector.addPushedIdentity" -}}
+{{- $config := .collector.config }}
+{{- $push := false }}
+{{- range $receiver := .receivers }}
+{{- if not (regexMatch "^(file_?log|journald|prometheus|k8s_?objects|k8s_?events|k8s_?cluster|kubelet_?stats|host_?metrics)(/|$)" $receiver) }}
+{{- $push = true }}
+{{- end }}
+{{- end }}
+{{- if not $push }}
+{{- .processors | toYaml }}
+{{- else }}
 {{- $s := include "opentelemetry-kube-stack.multiTenantSignal" .signal | fromYaml }}
-{{- $filter := printf "filter/%s-unattributed-%s" .path .signal }}
-{{- $condition := "resource.attributes[\"k8s.namespace.name\"] == nil and otelcol.client.addr != nil and otelcol.client.addr != \"\"" }}
-{{- $_ := set .config "processors" (mustMergeOverwrite (.config.processors | default dict) (dict $filter (dict "error_mode" "ignore" $s.conditions (list (dict "conditions" (list $condition)))))) }}
-{{- $result := list }}
-{{- $inserted := false }}
+{{- $pushed := include "opentelemetry-kube-stack.pushedCondition" . }}
+{{- $main := dict }}
+{{- $keys := list "k8s.namespace.name" "k8s.node.name" "k8s.pod.ip" "k8s.pod.name" "k8s.pod.uid" }}
 {{- range $processor := .processors }}
-{{- $result = append $result $processor }}
-{{- if and (not $inserted) (regexMatch "^k8s_?attributes(/|$)" $processor) }}
-{{- $result = append $result $filter }}
-{{- $inserted = true }}
+{{- if regexMatch "^k8s_?attributes(/|$)" $processor }}
+{{- $main = get $config.processors $processor | default dict }}
+{{- range $association := $main.pod_association }}
+{{- range $source := $association.sources }}
+{{- if eq $source.from "resource_attribute" }}
+{{- $keys = append $keys $source.name }}
 {{- end }}
 {{- end }}
-{{- if not $inserted }}
-{{- $result = prepend $result $filter }}
 {{- end }}
-{{- $result | toYaml }}
+{{- end }}
+{{- end }}
+{{- $quoted := list }}
+{{- range $key := $keys | uniq | sortAlpha }}
+{{- $quoted = append $quoted (regexQuoteMeta $key) }}
+{{- end }}
+{{- $claims := printf "transform/pushed-claims-%s" .signal }}
+{{- $connection := printf "%s/connection" (get .collector._componentNames "k8sattributes") }}
+{{- $namespace := printf "transform/pushed-namespace-%s" .signal }}
+{{- $filter := printf "filter/%s-unattributed-%s" .path .signal }}
+{{- /* delete_matching_keys, because delete_key leaves the second of two equal keys. */}}
+{{- $claimsStatements := list
+  "delete_matching_keys(resource.attributes, \"^mt\\\\.\")"
+  "set(resource.attributes[\"mt.claimed\"], resource.attributes[\"k8s.namespace.name\"])"
+  (printf "delete_matching_keys(resource.attributes, \"^(?:%s)$\")" (include "opentelemetry-kube-stack.ottlString" (join "|" $quoted)))
+}}
+{{- $namespaceStatements := list
+  (printf "set(resource.attributes[\"k8s.namespace.name\"], resource.attributes[\"mt.claimed\"]) where resource.attributes[\"k8s.namespace.name\"] == nil and not IsMatch(resource.attributes[\"mt.claimed\"], \"%s\")" (include "opentelemetry-kube-stack.ottlString" .tenantNamespaceRegex))
+  "delete_matching_keys(resource.attributes, \"^mt\\\\.\")"
+}}
+{{- $connectionConfig := pick $main "auth_type" "context" "filter" }}
+{{- if and (not $main) (eq .collector.mode "daemonset") }}
+{{- $_ := set $connectionConfig "filter" (dict "node_from_env_var" "OTEL_K8S_NODE_NAME") }}
+{{- end }}
+{{- /* A short grace period: a deleted pod's address can be reused by another tenant. */}}
+{{- $connectionConfig = mustMergeOverwrite (deepCopy $connectionConfig) (dict
+  "pod_association" (list (dict "sources" (list (dict "from" "connection"))))
+  "pod_delete_grace_period" "10s"
+  "extract" (dict "metadata" (list "k8s.namespace.name"))
+) }}
+{{- /* error_mode propagate: data is rejected rather than passed on with its claims. */}}
+{{- $_ := set $config "processors" (mustMergeOverwrite ($config.processors | default dict) (dict
+  $claims (dict "error_mode" "propagate" $s.statements (list (dict "context" "resource" "conditions" (list $pushed) "statements" $claimsStatements)))
+  $connection $connectionConfig
+  $namespace (dict "error_mode" "propagate" $s.statements (list (dict "context" "resource" "conditions" (list $pushed) "statements" $namespaceStatements)))
+  $filter (dict "error_mode" "propagate" $s.conditions (list (dict "conditions" (list (printf "resource.attributes[\"k8s.namespace.name\"] == nil and %s" $pushed)))))
+)) }}
+{{- concat (list $claims $connection $namespace $filter) .processors | toYaml }}
+{{- end }}
 {{- end }}
 
 {{/*
@@ -205,7 +265,7 @@ processors, drops data from tenant namespaces and unattributed pushed data, and 
 {{- $filter := printf "filter/platform-%s" $signal }}
 {{- $_ := set $config "processors" (mustMergeOverwrite ($config.processors | default dict) (dict $filter (dict "error_mode" "ignore" $s.conditions (list (dict "conditions" (list $condition)))))) }}
 {{- $processors := include "opentelemetry-kube-stack.insertBeforeBatch" (dict "processors" ($base.processors | default list) "insert" (list $filter)) | fromYamlArray }}
-{{- $processors = include "opentelemetry-kube-stack.collector.addUnattributedFilter" (dict "config" $config "processors" $processors "signal" $signal "path" "platform") | fromYamlArray }}
+{{- $processors = include "opentelemetry-kube-stack.collector.addPushedIdentity" (dict "collector" .collector "receivers" $base.receivers "processors" $processors "signal" $signal "path" "platform" "tenantNamespaceRegex" .tenantNamespaceRegex) | fromYamlArray }}
 {{- $_ := set $config.service.pipelines (printf "%s/platform" $signal) (dict "receivers" (deepCopy $base.receivers) "processors" $processors "exporters" $exporterNames) }}
 {{- $config | toYaml }}
 {{- end }}
@@ -277,7 +337,8 @@ Adds the tenant path for a signal (`metrics` or `logs`):
   exporter and dropped.
 
 The Kubernetes-attributed resource namespace takes precedence over the metric
-`namespace` label, so data points cannot be routed into another tenant.
+`namespace` label, which only counts on scraped metrics, so data points cannot be
+routed into another tenant.
 Inbound `mt.*` attributes are discarded and the attributes are removed before export.
 */}}
 {{- define "opentelemetry-kube-stack.collector.applyTenantConfig" -}}
@@ -326,7 +387,7 @@ Inbound `mt.*` attributes are discarded and the attributes are removed before ex
 {{- /* Tenant attributes, filter and cleanup. */}}
 {{- $statements := list (printf "delete_matching_keys(%s, \"^mt\\\\.\")" $a) }}
 {{- if eq $signal "metrics" }}
-{{- $statements = append $statements (printf "set(%s[\"mt.ns\"], %s[\"namespace\"]) where IsMatch(%s[\"namespace\"], \"%s\")" $a $a $a $regex) }}
+{{- $statements = append $statements (printf "set(%s[\"mt.ns\"], %s[\"namespace\"]) where IsMatch(%s[\"namespace\"], \"%s\") and not (%s)" $a $a $a $regex (include "opentelemetry-kube-stack.pushedCondition" .)) }}
 {{- end }}
 {{- $statements = append $statements (printf "set(%s[\"mt.ns\"], resource.attributes[\"k8s.namespace.name\"]) where IsMatch(resource.attributes[\"k8s.namespace.name\"], \"%s\")" $a $regex) }}
 {{- if $hasTenantGroup }}
@@ -420,7 +481,7 @@ Inbound `mt.*` attributes are discarded and the attributes are removed before ex
 
 {{- /* Entry pipeline. */}}
 {{- $entryProcessors := include "opentelemetry-kube-stack.insertBeforeBatch" (dict "processors" ($base.processors | default list) "insert" (list $transform $filter)) | fromYamlArray }}
-{{- $entryProcessors = include "opentelemetry-kube-stack.collector.addUnattributedFilter" (dict "config" $config "processors" $entryProcessors "signal" $signal "path" "tenant") | fromYamlArray }}
+{{- $entryProcessors = include "opentelemetry-kube-stack.collector.addPushedIdentity" (dict "collector" .collector "receivers" $base.receivers "processors" $entryProcessors "signal" $signal "path" "tenant" "tenantNamespaceRegex" .tenantNamespaceRegex) | fromYamlArray }}
 {{- $_ := set $pipelines (printf "%s/tenant" $signal) (dict "receivers" (deepCopy $base.receivers) "processors" $entryProcessors "exporters" (list $routing)) }}
 {{- $config | toYaml }}
 {{- end }}

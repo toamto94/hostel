@@ -93,3 +93,84 @@ def test_new_tenant_is_routed_without_leak_or_restart(verify, new_tenant):
     for name, backend, label, query, _ in checks:
         assert verify.namespaces(backend, "dev", ORG, label, query) == {NEW}, name
     assert collector_pods() == before, "collectors were restarted or replaced"
+
+
+HOSTILE, VICTIM = "id002-blog-dev", "id001-shop-dev"
+
+
+def forged_script(claims, namespace):
+    """Shell script that keeps pushing one log record and one gauge per set of claimed attributes."""
+    url = "http://hostel-daemon-collector.hostel.svc.cluster.local:4318/v1"
+    lines = []
+    for case, claimed in claims.items():
+        resource = {"attributes": [{"key": k, "value": {"stringValue": v}} for k, v in claimed.items()]}
+        labels = [{"key": k, "value": {"stringValue": v}} for k, v in {"case": case, "probe_ns": namespace}.items()]
+        logs = {"resourceLogs": [{"resource": resource, "scopeLogs": [{"logRecords": [
+            {"timeUnixNano": "NOW", "body": {"stringValue": f"hostel-probe source=forged-{case} probe_ns={namespace}"}}]}]}]}
+        metrics = {"resourceMetrics": [{"resource": resource, "scopeMetrics": [{"metrics": [{"name": "hostel_probe_forged", "gauge": {"dataPoints": [
+            {"timeUnixNano": "NOW", "asDouble": 1, "attributes": labels}]}}]}]}]}
+        for signal, body in (("logs", logs), ("metrics", metrics)):
+            lines.append(f"echo '{json.dumps(body)}' | sed \"s/NOW/$(date +%s)000000000/\" | "
+                         f"curl -sS -o /dev/null -w '{case} {signal} %{{http_code}}\\n' --max-time 5 -H 'Content-Type: application/json' -d @- {url}/{signal}")
+    return "while true; do\n" + "\n".join(lines) + "\nsleep 5\ndone\n"
+
+
+def test_pods_cannot_pose_as_another_tenant(verify):
+    """Data of a pod that claims another tenant's identity stays with its own tenant."""
+    victim = pods("-n", VICTIM, "-l", "app=probe")[0]
+    name, uid, ip, node = victim["metadata"]["name"], victim["metadata"]["uid"], victim["status"]["podIP"], victim["spec"]["nodeName"]
+    claims = {
+        "none": {},  # the pod's annotation claims the namespace
+        "namespace": {"k8s.namespace.name": VICTIM},
+        "uid": {"k8s.pod.uid": uid},
+        "ip": {"k8s.pod.ip": ip},
+        "name": {"k8s.pod.name": name, "k8s.namespace.name": VICTIM},
+    }
+
+    def hostile(pod_name, namespace, claims, **spec):
+        # On the victim's node: a collector only knows the pods of its own node.
+        return {
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": pod_name, "namespace": namespace, "annotations": {"resource.opentelemetry.io/k8s.namespace.name": VICTIM}},
+            "spec": {"nodeName": node, "terminationGracePeriodSeconds": 1, **spec, "containers": [
+                {"name": "otlp", "image": "curlimages/curl:8.24.0", "command": ["sh", "-c", forged_script(claims, namespace)]}]},
+        }
+
+    # A host-network pod shares the node's address, so the collector cannot identify it.
+    host_claims = {f"host-{case}": claimed for case, claimed in claims.items()}
+    manifests = [
+        hostile("hostile", HOSTILE, claims),
+        hostile("hostile-host", "shared-tools", host_claims, hostNetwork=True, dnsPolicy="ClusterFirstWithHostNet"),
+    ]
+
+    def found(case, env, org):
+        query = f'count by (probe_ns) (last_over_time(hostel_probe_forged{{case="{case}"}}[$window]))'
+        return {
+            "logs": verify.namespaces("loki", env, org, "probe_ns", verify.probe_logs(f"forged-{case}")),
+            "metrics": verify.namespaces("mimir", env, org, "probe_ns", query),
+        }
+
+    try:
+        kubectl("apply", "-f", "-", stdin=yaml.safe_dump_all(manifests))
+        for namespace, pod_name in ((HOSTILE, "hostile"), ("shared-tools", "hostile-host")):
+            kubectl("-n", namespace, "wait", "--for=condition=Ready", f"pod/{pod_name}", "--timeout=300s")
+        own = {"logs": {HOSTILE}, "metrics": {HOSTILE}}
+        deadline = time.monotonic() + 180
+        while missing := [case for case in claims if found(case, "dev", "id002") != own]:
+            assert time.monotonic() < deadline, f"no data from the hostile pod: {missing}"
+            time.sleep(5)
+        time.sleep(10)  # a leak could arrive later than the pod's own data
+        # The host-network pod did reach a collector.
+        assert "host-uid logs 200" in kubectl("-n", "shared-tools", "logs", "hostile-host")
+        nothing = {"logs": set(), "metrics": set()}
+        leaks = [
+            (case, env, org)
+            for case in (*claims, *host_claims)
+            for env in ("dev", "prod")
+            for org in verify.ORGS
+            if (case in host_claims or (env, org) != ("dev", "id002")) and found(case, env, org) != nothing
+        ]
+        assert leaks == []
+    finally:
+        for namespace, pod_name in ((HOSTILE, "hostile"), ("shared-tools", "hostile-host")):
+            kubectl("-n", namespace, "delete", "pod", pod_name, "--ignore-not-found", "--wait=false")
