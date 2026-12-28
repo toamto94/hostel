@@ -28,41 +28,42 @@ EXPECTED = {
     ("prod", "platform"): {"shared-tools"},
 }
 TENANT = re.compile(r"id[0-9]{3}-.+-(dev|prod|staging)")
-WINDOW = "5m"
 STREAMS = '{service_name=~".+"}'
 
 
 def probe_logs(source):
     pattern = f"source={source} probe_ns=(?P<probe_ns>[a-z0-9-]+)"
     return (f'sum by (probe_ns) (count_over_time({STREAMS} |= "hostel-probe" '
-            f"| regexp `{pattern}` | probe_ns != `` [{WINDOW}]))")
+            f"| regexp `{pattern}` | probe_ns != `` [$window]))")
 
 
-# name, backend, label holding the namespace, query, exact.
+# name, backend, label holding the namespace, query, exact. `$window` is replaced
+# by the time range to look at.
 # exact=True: only probe namespaces may appear. exact=False: the platform org
 # also holds other namespaces, but never a tenant one.
 CHECKS = [
     ("container logs", "loki", "probe_ns", probe_logs("stdout"), True),
     ("pushed OTLP logs", "loki", "probe_ns", probe_logs("otlp"), True),
     ("all logs", "loki", "k8s_namespace_name",
-     f"sum by (k8s_namespace_name) (count_over_time({STREAMS}[{WINDOW}]))", False),
+     f"sum by (k8s_namespace_name) (count_over_time({STREAMS}[$window]))", False),
     ("scraped pod metrics", "mimir", "probe_ns",
-     "count by (probe_ns) (hostel_probe_scraped)", True),
+     "count by (probe_ns) (last_over_time(hostel_probe_scraped[$window]))", True),
     ("pushed OTLP metrics", "mimir", "probe_ns",
-     "count by (probe_ns) (hostel_probe_pushed)", True),
+     "count by (probe_ns) (last_over_time(hostel_probe_pushed[$window]))", True),
     ("cAdvisor metrics", "mimir", "namespace",
-     'count by (namespace) (container_memory_working_set_bytes{namespace!=""})', False),
+     'count by (namespace) (last_over_time(container_memory_working_set_bytes{namespace!=""}[$window]))', False),
     ("kube-state-metrics", "mimir", "namespace",
-     "count by (namespace) (kube_pod_info)", False),
+     "count by (namespace) (last_over_time(kube_pod_info[$window]))", False),
     ("all metrics", "mimir", "namespace",
-     'count by (namespace) ({__name__=~".+", namespace!=""})', False),
+     'count by (namespace) (last_over_time({__name__=~".+", namespace!=""}[$window]))', False),
 ]
 
 # The endpoints are local: ignore any configured HTTP proxy.
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def namespaces(backend, env, org, label, query):
+def namespaces(backend, env, org, label, query, window="5m"):
+    query = query.replace("$window", window)
     url = f"{ENDPOINTS[backend, env]}/api/v1/query?" + urllib.parse.urlencode({"query": query})
     request = urllib.request.Request(url, headers={"X-Scope-OrgID": org})
     with opener.open(request, timeout=20) as response:
@@ -79,13 +80,13 @@ def compare(env, org, found, exact):
     return expected - found, unexpected
 
 
-def run():
+def run(window):
     rows = []
     for name, backend, label, query, exact in CHECKS:
         for env in ("dev", "prod"):
             for org in ORGS:
                 try:
-                    found = namespaces(backend, env, org, label, query)
+                    found = namespaces(backend, env, org, label, query, window)
                 except OSError as error:
                     rows.append((name, f"{backend}-{env}", org, set(), {f"query failed: {error}"}, set()))
                     continue
@@ -97,10 +98,12 @@ def run():
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--timeout", type=int, default=180, help="seconds to wait for missing data")
+    parser.add_argument("--window", default="5m",
+                        help="time range to look at (default 5m; at least 1m, metrics are scraped every 30s)")
     args = parser.parse_args()
     deadline = time.monotonic() + args.timeout
     while True:
-        rows = run()
+        rows = run(args.window)
         if not any(row[4] for row in rows) or time.monotonic() > deadline:
             break
         print("waiting for data ...", flush=True)

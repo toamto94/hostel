@@ -2,7 +2,7 @@
 # Local kind cluster to test the hostel chart against two Loki and two Mimir
 # endpoints. See README.md in this directory.
 #
-# Usage: test/kind/kind.sh up | cluster | backends | hostel | workloads | verify | down
+# Usage: tests/kind/kind.sh up | cluster | backends | hostel | workloads | verify | down
 set -euo pipefail
 
 NAME=hostel
