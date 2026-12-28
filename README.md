@@ -1,4 +1,4 @@
-# multi-tenant-telemetry
+# hostel
 A telemetry stack for multi tenant k8s clusters
 
 The goal is an out-of-the-box Kubernetes logs and metrics pipeline: collect raw
