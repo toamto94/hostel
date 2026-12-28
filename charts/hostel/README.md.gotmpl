@@ -62,8 +62,8 @@ tenantDestinations:
 ```
 
 ```console
-git clone https://github.com/toamto94/multi-tenant-telemetry.git
-helm install hostel multi-tenant-telemetry/charts/hostel \
+git clone https://github.com/toamto94/hostel.git
+helm install hostel hostel/charts/hostel \
   --namespace hostel --create-namespace -f values.yaml
 ```
 
@@ -80,7 +80,7 @@ per tenant) are in the comments of `values.yaml`.
 - Tenant attribution of scraped metrics relies on the `namespace` label.
 
 Design decisions, validation evidence and open work:
-[docs/multi-tenant-work-log.md](https://github.com/toamto94/multi-tenant-telemetry/blob/main/docs/multi-tenant-work-log.md).
+[docs/multi-tenant-work-log.md](https://github.com/toamto94/hostel/blob/main/docs/multi-tenant-work-log.md).
 
 {{ template "chart.requirementsSection" . }}
 
