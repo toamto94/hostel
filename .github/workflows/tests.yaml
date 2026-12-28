@@ -1,0 +1,33 @@
+name: tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  chart:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.19.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: pip install -r tests/requirements.txt
+      - name: Download the Collector version used by the chart
+        run: |
+          version=$(python -c 'import yaml; print(yaml.safe_load(open("charts/hostel/values.yaml"))["defaultCRConfig"]["image"]["tag"])')
+          curl -fsSL --retry 3 "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${version}/otelcol-contrib_${version}_linux_amd64.tar.gz" \
+            | tar xz -C "$RUNNER_TEMP" otelcol-contrib
+          echo "OTELCOL=$RUNNER_TEMP/otelcol-contrib" >> "$GITHUB_ENV"
+      - run: helm lint charts/hostel
+      - run: python -m pytest tests -v

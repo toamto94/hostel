@@ -1,0 +1,311 @@
+# Two probe pods per namespace, spread over the three workers, so every worker
+# runs pods of several tenants. Each pod produces four signals, each naming the
+# namespace it really comes from (`probe_ns`), so verify.py can detect leaks:
+#   stdout log, scraped metric, pushed OTLP log, pushed OTLP metric.
+# The script lives in `probe` ConfigMaps created by kind.sh from probe/.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: id001-shop-dev
+  labels: {hostel.test/probe: "true"}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: probe
+  namespace: id001-shop-dev
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: probe}
+  template:
+    metadata:
+      labels:
+        app: probe
+        # Needed: without it the chart's pod scrape job blanks the `job` label
+        # and the collector drops all scraped metrics (see README, known failures).
+        app.kubernetes.io/name: probe
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: /metrics.txt
+    spec:
+      terminationGracePeriodSeconds: 1
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector: {matchLabels: {app: probe}}
+      containers:
+        - name: app
+          image: busybox:1.38.0
+          command: [sh, /probe/app.sh]
+          env: &env
+            - name: NS
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+          ports: [{containerPort: 8080}]
+          volumeMounts: &mounts [{name: probe, mountPath: /probe}]
+        - name: otlp
+          image: curlimages/curl:8.24.0
+          command: [sh, /probe/otlp.sh]
+          env: *env
+          volumeMounts: *mounts
+      volumes:
+        - name: probe
+          configMap: {name: probe}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: id001-shop-prod
+  labels: {hostel.test/probe: "true"}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: probe
+  namespace: id001-shop-prod
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: probe}
+  template:
+    metadata:
+      labels:
+        app: probe
+        # Needed: without it the chart's pod scrape job blanks the `job` label
+        # and the collector drops all scraped metrics (see README, known failures).
+        app.kubernetes.io/name: probe
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: /metrics.txt
+    spec:
+      terminationGracePeriodSeconds: 1
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector: {matchLabels: {app: probe}}
+      containers:
+        - name: app
+          image: busybox:1.38.0
+          command: [sh, /probe/app.sh]
+          env: &env
+            - name: NS
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+          ports: [{containerPort: 8080}]
+          volumeMounts: &mounts [{name: probe, mountPath: /probe}]
+        - name: otlp
+          image: curlimages/curl:8.24.0
+          command: [sh, /probe/otlp.sh]
+          env: *env
+          volumeMounts: *mounts
+      volumes:
+        - name: probe
+          configMap: {name: probe}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: id002-blog-dev
+  labels: {hostel.test/probe: "true"}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: probe
+  namespace: id002-blog-dev
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: probe}
+  template:
+    metadata:
+      labels:
+        app: probe
+        # Needed: without it the chart's pod scrape job blanks the `job` label
+        # and the collector drops all scraped metrics (see README, known failures).
+        app.kubernetes.io/name: probe
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: /metrics.txt
+    spec:
+      terminationGracePeriodSeconds: 1
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector: {matchLabels: {app: probe}}
+      containers:
+        - name: app
+          image: busybox:1.38.0
+          command: [sh, /probe/app.sh]
+          env: &env
+            - name: NS
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+          ports: [{containerPort: 8080}]
+          volumeMounts: &mounts [{name: probe, mountPath: /probe}]
+        - name: otlp
+          image: curlimages/curl:8.24.0
+          command: [sh, /probe/otlp.sh]
+          env: *env
+          volumeMounts: *mounts
+      volumes:
+        - name: probe
+          configMap: {name: probe}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: id002-blog-prod
+  labels: {hostel.test/probe: "true"}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: probe
+  namespace: id002-blog-prod
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: probe}
+  template:
+    metadata:
+      labels:
+        app: probe
+        # Needed: without it the chart's pod scrape job blanks the `job` label
+        # and the collector drops all scraped metrics (see README, known failures).
+        app.kubernetes.io/name: probe
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: /metrics.txt
+    spec:
+      terminationGracePeriodSeconds: 1
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector: {matchLabels: {app: probe}}
+      containers:
+        - name: app
+          image: busybox:1.38.0
+          command: [sh, /probe/app.sh]
+          env: &env
+            - name: NS
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+          ports: [{containerPort: 8080}]
+          volumeMounts: &mounts [{name: probe, mountPath: /probe}]
+        - name: otlp
+          image: curlimages/curl:8.24.0
+          command: [sh, /probe/otlp.sh]
+          env: *env
+          volumeMounts: *mounts
+      volumes:
+        - name: probe
+          configMap: {name: probe}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: id003-lab-staging
+  labels: {hostel.test/probe: "true"}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: probe
+  namespace: id003-lab-staging
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: probe}
+  template:
+    metadata:
+      labels:
+        app: probe
+        # Needed: without it the chart's pod scrape job blanks the `job` label
+        # and the collector drops all scraped metrics (see README, known failures).
+        app.kubernetes.io/name: probe
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: /metrics.txt
+    spec:
+      terminationGracePeriodSeconds: 1
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector: {matchLabels: {app: probe}}
+      containers:
+        - name: app
+          image: busybox:1.38.0
+          command: [sh, /probe/app.sh]
+          env: &env
+            - name: NS
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+          ports: [{containerPort: 8080}]
+          volumeMounts: &mounts [{name: probe, mountPath: /probe}]
+        - name: otlp
+          image: curlimages/curl:8.24.0
+          command: [sh, /probe/otlp.sh]
+          env: *env
+          volumeMounts: *mounts
+      volumes:
+        - name: probe
+          configMap: {name: probe}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: shared-tools
+  labels: {hostel.test/probe: "true"}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: probe
+  namespace: shared-tools
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: probe}
+  template:
+    metadata:
+      labels:
+        app: probe
+        # Needed: without it the chart's pod scrape job blanks the `job` label
+        # and the collector drops all scraped metrics (see README, known failures).
+        app.kubernetes.io/name: probe
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: /metrics.txt
+    spec:
+      terminationGracePeriodSeconds: 1
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector: {matchLabels: {app: probe}}
+      containers:
+        - name: app
+          image: busybox:1.38.0
+          command: [sh, /probe/app.sh]
+          env: &env
+            - name: NS
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+          ports: [{containerPort: 8080}]
+          volumeMounts: &mounts [{name: probe, mountPath: /probe}]
+        - name: otlp
+          image: curlimages/curl:8.24.0
+          command: [sh, /probe/otlp.sh]
+          env: *env
+          volumeMounts: *mounts
+      volumes:
+        - name: probe
+          configMap: {name: probe}

@@ -1,0 +1,16 @@
+# One control plane and three workers, so per-node behaviour (DaemonSets, node
+# filters, scraping kube-state-metrics from its own node only) is exercised.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    # Backend NodePorts, reachable from this machine only.
+    extraPortMappings:
+      - {containerPort: 30101, hostPort: 30101, listenAddress: 127.0.0.1} # loki-dev
+      - {containerPort: 30102, hostPort: 30102, listenAddress: 127.0.0.1} # loki-prod
+      - {containerPort: 30201, hostPort: 30201, listenAddress: 127.0.0.1} # mimir-dev
+      - {containerPort: 30202, hostPort: 30202, listenAddress: 127.0.0.1} # mimir-prod
+      - {containerPort: 30300, hostPort: 30300, listenAddress: 127.0.0.1} # grafana
+  - role: worker
+  - role: worker
+  - role: worker

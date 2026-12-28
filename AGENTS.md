@@ -57,6 +57,24 @@ Tools: Helm 3, helm-docs (chart README), Python 3 with PyYAML (ad hoc render che
 matching `defaultCRConfig.image` for config validation. See "Local validation
 recipe" in the work log.
 
+## Tests
+
+```console
+pip install -r tests/requirements.txt
+OTELCOL=/path/to/otelcol-contrib python -m pytest tests
+```
+
+`tests/test_render.py` checks `helm template` output; `tests/test_routing.py`
+runs the rendered config in the real Collector (skipped without `OTELCOL`).
+After an intended change to the generated Collector config, or an upstream
+sync, regenerate `tests/golden` with `UPDATE_GOLDEN=1` and review the diff.
+CI runs the same command (`.github/workflows/tests.yaml`).
+
+`tests/e2e` runs against the kind cluster in `tests/kind` and is skipped unless
+`HOSTEL_E2E=1` is set (`tests/kind/kind.sh up`, then
+`HOSTEL_E2E=1 python -m pytest tests/e2e`; CI: `.github/workflows/e2e.yaml`).
+Known chart bugs are marked `xfail`; remove the mark together with the fix.
+
 ## Upstream updates
 
 Run `hack/sync-upstream.sh <upstream-chart-version>` from a clean `main`,

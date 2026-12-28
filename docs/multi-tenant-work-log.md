@@ -2,7 +2,7 @@
 
 ## Resume here
 
-Last updated: 2026-12-27.
+Last updated: 2026-12-28.
 
 **Current phase:** metrics and logs are complete end to end: Prometheus-native
 metric sources, container log files (dedicated `logs` daemonset), OTLP and
@@ -11,12 +11,11 @@ generic tenant path: named regex groups as variables, `tenantHeaders`
 templates, `tenantMetadata` for metadata-driven exporters (e.g. Kafka topic
 per tenant), `tenantDestinations` with per-signal exporters and per-exporter
 `tenantHeaders: false`. Validated with the real 0.167.0 contrib Collector
-(see "Local validation recipe"), not yet in a cluster.
+(see "Local validation recipe") and in a kind cluster (`tests/kind`).
 
 **Next action (proposed order, not yet confirmed by Tom; see "Status assessment"):** 1. automated tests
-(render golden files plus an end-to-end test on kind in CI); 2. real cluster
-test (operator 0.162 with collector 0.167, RBAC, root log collector, events,
-KSM/node-exporter); 3. resource hardening (`memory_limiter` first in every
+(done: render, local routing and kind end-to-end tests, see `tests/`); 2. fix the
+chart bugs found by the first cluster run (see session history); 3. resource hardening (`memory_limiter` first in every
 pipeline, resource limits, replace deprecated `batch`, drop the redundant base
 pipelines); 4. per-tenant isolation. Later, optional step 2 of the tenant
 model: a controller as dynamic source of `tenantDestinations`.
@@ -31,8 +30,7 @@ presets are untested.
 **Known gaps to decide:** a regex reusing a group name across alternatives
 is accepted but yields wrong (empty) variables; namespaces that do not fully
 match the selector go to the platform backend (a separate guard selector was
-offered, not decided). All commits and the `upstream` branch are local only;
-nothing is pushed to `origin`.
+offered, not decided).
 
 Agent instructions and working agreements: `AGENTS.md` (repository root).
 Read this document first when resuming. Update the status, decisions, unresolved
@@ -100,7 +98,7 @@ upstream chart. The upstream base is recorded in the `Chart.yaml` annotations.
     script restores it after merging and regenerates it when helm-docs is
     installed. `Chart.yaml` `home` and `sources` are also fork-owned.
 - After every sync, re-run the platform metrics render checks (see session
-  history). Automated render regression tests are still missing.
+  history) and the tests in `tests/`, and review the golden file diff.
 
 ## Goal and scope
 
@@ -881,3 +879,68 @@ Assessment (asked by Tom: which approach is better):
   regenerates the README. Tested in throwaway clones: no-op sync to 0.29.1
   (up to date, clean) and a merge to 0.29.0 (Chart.yaml and README conflicts
   resolved automatically, fork fields kept, `upstream-version` updated).
+
+### 2026-12-28 - Automated render and routing tests
+
+- Added `tests/` (pytest) and `.github/workflows/tests.yaml`:
+  - `test_render.py`: `ci/` samples and the README quick start render; defaults
+    add no tenant pipelines; invalid values fail with the expected message;
+    golden files of both collector configs (`tests/golden`).
+  - `test_routing.py`: rendered configs pass `otelcol-contrib validate`, then run
+    in the real Collector against a local HTTP backend. Every OTLP metric, OTLP
+    log and container log line must arrive exactly once at the expected
+    destination with the expected headers, or not at all.
+- Validation: all tests pass locally with Helm 3.19.0 and otelcol-contrib
+  0.167.0. Deliberately breaking the template (removing the `mt.*` cleanup, the
+  platform label filter, partitioning, regex anchoring, or combining match
+  variables with `or`) makes the routing tests fail in each case.
+- Not covered: `k8s_attributes`, Kubernetes events, scraping, RBAC and the
+  operator (need a cluster), `tenantMetadata`/Kafka delivery, and the known
+  duplicate group name gap.
+
+### 2026-12-28 - First cluster run: kind test cluster
+
+- Added `tests/kind`: kind cluster with three workers, two Loki and two Mimir
+  endpoints (dev and prod, multi-tenancy on), Grafana, tagged probe apps in six
+  namespaces, and `verify.py` (64 routing checks). Usage and expected routing:
+  `tests/kind/README.md`.
+- Requested by Tom: two endpoints each, tenants sharing nodes, tagged apps and
+  Grafana. Platform data uses the prod endpoints under org `platform`, so two
+  endpoints per signal are enough.
+- Validated on Linux amd64 with kind 0.33.0, Kubernetes 1.37.0, operator
+  0.162.0, collector 0.167.0; installed with Helm 3.19 and Helm 4.3, the latter
+  from an empty cluster. 64 of 64 checks pass once the apps have been running
+  for more than a minute. Not run on macOS or arm64.
+- Works in a cluster: container logs, OTLP, cAdvisor, kube-state-metrics,
+  tenants without a destination are dropped, collectors run under the older
+  operator.
+- Bugs found, not fixed:
+  1. The first OTLP push of a new pod arrives before `k8s_attributes` knows the
+     pod. The data gets the collector's own namespace and reaches the platform
+     org. Seen for every restarted probe pod. The fix needs a decision on
+     pushed data that cannot be attributed.
+  2. `prometheus/pod_annotations` overwrites `job` with an empty value for pods
+     without an `app.kubernetes.io/name` label; the collector then drops the
+     whole scrape.
+  3. The chart default needs cert-manager; a plain install fails without it.
+- Also seen: Mimir rejects some `target_info` samples as out of order. The
+  kubelet and cAdvisor jobs share `job` and `instance`, which probably causes
+  it. Collectors have no toleration for control-plane nodes, so logs and
+  metrics of those nodes are not collected by default.
+
+### 2026-12-28 - End-to-end tests on kind in CI
+
+- `tests/e2e/test_cluster.py` and `.github/workflows/e2e.yaml` create the
+  `tests/kind` cluster and check that every probe signal reaches only its own
+  backend, and that a tenant namespace added at runtime is routed without
+  restarting a collector. Both pass on GitHub Actions (about 5 minutes).
+- Known failures, marked `xfail`:
+  - The first OTLP push of a new pod reaches the platform org. The collector's
+    `OTEL_RESOURCE_ATTRIBUTES` carries its own namespace, which
+    `resource_detection/env` adds to data that has none. Data without any
+    namespace also goes to the platform exporters, so the fix must decide what
+    happens to pushed data that cannot be attributed.
+  - `prometheus/pod_annotations` sets an empty `job` for pods without an
+    `app.kubernetes.io/name` label, so all their scraped metrics are lost.
+- Not covered: Kubernetes events, backend outages, load, and OTLP senders that
+  claim another pod's identity.

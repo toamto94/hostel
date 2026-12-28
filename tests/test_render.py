@@ -1,0 +1,79 @@
+"""Checks on `helm template` output: samples render, bad input fails, config is unchanged."""
+import os
+import re
+
+import pytest
+import yaml
+
+from conftest import CHART, ROOT, VALUES, collectors, helm_template
+
+GOLDEN = ROOT / "tests" / "golden"
+EXPORTER = {"name": "x", "type": "otlp_http", "endpoint": "http://x.invalid"}
+
+
+@pytest.mark.parametrize("path", sorted((CHART / "ci").glob("*.yaml")), ids=lambda p: p.name)
+def test_ci_samples_render(path):
+    result = helm_template(path)
+    assert result.returncode == 0, result.stderr
+
+
+def test_readme_quick_start_renders(tmp_path):
+    readme = (CHART / "README.md.gotmpl").read_text()
+    blocks = [b for b in re.findall(r"```yaml\n(.*?)```", readme, re.S) if "tenantDestinations" in b]
+    assert len(blocks) == 1
+    specs = collectors(helm_template(values=yaml.safe_load(blocks[0]), tmp_path=tmp_path))
+    pipelines = specs["t-daemon"]["config"]["service"]["pipelines"]
+    assert {"metrics/platform", "metrics/tenant", "metrics/tenant-dev-dc1"} <= set(pipelines)
+
+
+def test_defaults_add_no_multi_tenant_pipelines():
+    for spec in collectors(helm_template()).values():
+        assert not [p for p in spec["config"]["service"]["pipelines"] if "/" in p]
+
+
+@pytest.mark.parametrize("name", ["t-daemon", "t-logs"])
+def test_collector_config_matches_golden(rendered, name):
+    """Regenerate with UPDATE_GOLDEN=1 and review the diff."""
+    actual = yaml.safe_dump(rendered[name]["config"], width=1000)
+    path = GOLDEN / f"{name}.yaml"
+    if os.environ.get("UPDATE_GOLDEN"):
+        path.write_text(actual)
+    assert actual == path.read_text()
+
+
+def test_every_tenant_exporter_sets_tenant_headers(rendered):
+    for spec in rendered.values():
+        exporters = {k: v for k, v in spec["config"]["exporters"].items() if "/tenant-" in k and not k.startswith("debug/")}
+        assert exporters
+        for exporter in exporters.values():
+            assert exporter["auth"] == {"authenticator": "headers_setter/tenant"}
+
+
+@pytest.mark.xfail(strict=True, reason="chart bug: annotated pods without app.kubernetes.io/name lose all scraped metrics")
+def test_pod_scrape_keeps_job_without_name_label(rendered):
+    """A `replace` rule without a regex sets `job` to "" when the pod has no name label."""
+    jobs = rendered["t-daemon"]["config"]["receivers"]["prometheus/pod_annotations"]["config"]["scrape_configs"]
+    rules = [r for job in jobs for r in job["relabel_configs"] if r.get("target_label") == "job"]
+    assert rules and all(r.get("regex") == "(.+)" for r in rules)
+
+
+@pytest.mark.parametrize(
+    "overlay, message",
+    [
+        ({"tenantNamespaceSelector": {"pattern": ""}}, "requires tenantNamespaceSelector.pattern"),
+        ({"tenantNamespaceSelector": {"pattern": "id("}}, "missing closing"),
+        ({"tenantNamespaceSelector": {"pattern": "(?P<namespace>.+)"}}, "'namespace' is reserved"),
+        ({"tenantHeaders": {"X-Scope-OrgID": "{nope}"}}, "unknown variable {nope}"),
+        ({"tenantHeaders": {"X-Scope-OrgID": "static"}}, "must reference at least one variable"),
+        ({"tenantMetadata": {"tenant_header_0": "{tenant}"}}, "is reserved"),
+        ({"tenantDestinations": [{"name": "a", "match": {"nope": "x"}, "exporters": {"logs": [EXPORTER]}}]}, "unknown variable 'nope'"),
+        ({"tenantDestinations": [{"name": "a", "exporters": {"logs": [EXPORTER]}}] * 2}, "duplicate name 'a'"),
+        ({"tenantDestinations": [{"name": "a", "exporters": {"logs": []}}]}, "at least one exporter"),
+        ({"tenantDestinations": [{"name": "a", "exporters": {"logs": [{**EXPORTER, "config": {"auth": {"authenticator": "x"}}}]}}]}, "config.auth is not supported"),
+        ({"platformExporters": {"logs": [EXPORTER, EXPORTER]}}, "duplicate exporter"),
+    ],
+)
+def test_invalid_values_fail(tmp_path, overlay, message):
+    result = helm_template(VALUES, values=overlay, tmp_path=tmp_path)
+    assert result.returncode != 0
+    assert message in result.stderr

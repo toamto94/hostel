@@ -1,0 +1,23 @@
+# Exercises both signals, the platform path, header templates over several
+# variables, a list match, and a destination without exporters for one signal.
+# The routing test replaces capture.invalid with a local server.
+clusterName: test
+tenantNamespaceSelector:
+  matchType: regex
+  pattern: "(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2)"
+tenantHeaders:
+  X-Scope-OrgID: "{tenant}"
+  X-Env-Dc: "{env}/{dc}"
+platformExporters:
+  metrics: [{name: central, type: otlp_http, endpoint: "http://capture.invalid/platform"}]
+  logs: [{name: central, type: otlp_http, endpoint: "http://capture.invalid/platform"}]
+tenantDestinations:
+  - name: dev-dc1
+    match: {env: [dev, qa], dc: dc1}
+    exporters:
+      metrics: [{name: mimir, type: otlp_http, endpoint: "http://capture.invalid/dev-dc1"}]
+      logs: [{name: loki, type: otlp_http, endpoint: "http://capture.invalid/dev-dc1"}]
+  - name: prod-dc1
+    match: {env: prod, dc: dc1}
+    exporters:
+      metrics: [{name: mimir, type: otlp_http, endpoint: "http://capture.invalid/prod-dc1"}]

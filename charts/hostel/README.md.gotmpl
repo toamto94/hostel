@@ -10,8 +10,9 @@ Multi-tenant logs and metrics for Kubernetes.
 {{ template "chart.badgesSection" . }}
 
 > **Status: early development (0.x).** Validated locally against the
-> OpenTelemetry Collector contrib release, not yet tested in a Kubernetes
-> cluster. Expect breaking changes before 1.0.
+> OpenTelemetry Collector contrib release and on a local
+> [kind cluster](https://github.com/toamto94/hostel/tree/main/tests/kind), not
+> in production. Expect breaking changes before 1.0.
 
 hostel collects container logs and metrics on every node, attributes each item
 to a tenant by its Kubernetes namespace, and exports tenant data to tenant
@@ -72,8 +73,12 @@ per tenant) are in the comments of `values.yaml`.
 
 ## Limitations
 
-- Not yet tested in a cluster; no `memory_limiter` or resource limits by
-  default.
+- No `memory_limiter` or resource limits by default.
+- Needs cert-manager in the cluster for the operator webhook, unless
+  `opentelemetry-operator.admissionWebhooks` sets `certManager.enabled: false`
+  and `autoGenerateCert.enabled: true`.
+- Known bugs: see
+  [tests/kind](https://github.com/toamto94/hostel/tree/main/tests/kind#known-failures).
 - Requires the contrib Collector image, version 0.164 or later
   (`partitioning` processor).
 - Header and metadata templates cannot change case.

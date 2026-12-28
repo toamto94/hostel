@@ -1,0 +1,518 @@
+connectors:
+  routing/tenant-logs:
+    default_pipelines:
+    - logs/tenant-unmatched
+    error_mode: ignore
+    table:
+    - condition: (log.attributes["mt.g.dc"] == "dc1") and (log.attributes["mt.g.env"] == "dev" or log.attributes["mt.g.env"] == "qa")
+      context: log
+      pipelines:
+      - logs/tenant-dev-dc1
+    - condition: (log.attributes["mt.g.dc"] == "dc1") and (log.attributes["mt.g.env"] == "prod")
+      context: log
+      pipelines:
+      - logs/tenant-unmatched
+  routing/tenant-metrics:
+    default_pipelines:
+    - metrics/tenant-unmatched
+    error_mode: ignore
+    table:
+    - condition: (datapoint.attributes["mt.g.dc"] == "dc1") and (datapoint.attributes["mt.g.env"] == "dev" or datapoint.attributes["mt.g.env"] == "qa")
+      context: datapoint
+      pipelines:
+      - metrics/tenant-dev-dc1
+    - condition: (datapoint.attributes["mt.g.dc"] == "dc1") and (datapoint.attributes["mt.g.env"] == "prod")
+      context: datapoint
+      pipelines:
+      - metrics/tenant-prod-dc1
+exporters:
+  debug: {}
+  debug/tenant-unmatched:
+    sampling_initial: 1
+    sampling_thereafter: 100
+    verbosity: basic
+  otlp_http/platform-logs-central:
+    endpoint: http://capture.invalid/platform
+  otlp_http/platform-metrics-central:
+    endpoint: http://capture.invalid/platform
+  otlp_http/tenant-dev-dc1-logs-loki:
+    auth:
+      authenticator: headers_setter/tenant
+    endpoint: http://capture.invalid/dev-dc1
+  otlp_http/tenant-dev-dc1-metrics-mimir:
+    auth:
+      authenticator: headers_setter/tenant
+    endpoint: http://capture.invalid/dev-dc1
+  otlp_http/tenant-prod-dc1-metrics-mimir:
+    auth:
+      authenticator: headers_setter/tenant
+    endpoint: http://capture.invalid/prod-dc1
+extensions:
+  headers_setter/tenant:
+    headers:
+    - action: upsert
+      from_context: tenant_header_0
+      key: X-Env-Dc
+    - action: upsert
+      from_context: tenant_header_1
+      key: X-Scope-OrgID
+  k8s_leader_elector/k8s_objects:
+    auth_type: serviceAccount
+    lease_name: k8s.objects.receiver.opentelemetry.io
+    lease_namespace: obs
+processors:
+  batch:
+    send_batch_max_size: 1500
+    send_batch_size: 1000
+    timeout: 1s
+  filter/platform-logs:
+    error_mode: ignore
+    log_conditions:
+    - conditions:
+      - IsMatch(resource.attributes["k8s.namespace.name"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")
+  filter/platform-metrics:
+    error_mode: ignore
+    metric_conditions:
+    - conditions:
+      - IsMatch(resource.attributes["k8s.namespace.name"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$") or IsMatch(datapoint.attributes["namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")
+  filter/tenant-logs:
+    error_mode: ignore
+    log_conditions:
+    - conditions:
+      - log.attributes["mt.ns"] == nil
+  filter/tenant-metrics:
+    error_mode: ignore
+    metric_conditions:
+    - conditions:
+      - datapoint.attributes["mt.ns"] == nil
+  k8s_attributes:
+    extract:
+      labels:
+      - from: pod
+        key: app.kubernetes.io/instance
+        tag_name: k8s.app.instance
+      - from: pod
+        key: app.kubernetes.io/component
+        tag_name: k8s.app.component
+      metadata:
+      - k8s.namespace.name
+      - k8s.pod.name
+      - k8s.pod.uid
+      - k8s.node.name
+      - k8s.pod.start_time
+      - k8s.deployment.name
+      - k8s.replicaset.name
+      - k8s.replicaset.uid
+      - k8s.daemonset.name
+      - k8s.daemonset.uid
+      - k8s.job.name
+      - k8s.job.uid
+      - k8s.container.name
+      - k8s.cronjob.name
+      - k8s.statefulset.name
+      - k8s.statefulset.uid
+      - container.image.tags
+      - container.image.name
+      - container.id
+      - k8s.cluster.uid
+      - service.namespace
+      - service.name
+      - service.version
+      - service.instance.id
+      otel_annotations: true
+    filter:
+      node_from_env_var: OTEL_K8S_NODE_NAME
+    passthrough: false
+    pod_association:
+    - sources:
+      - from: resource_attribute
+        name: k8s.pod.uid
+    - sources:
+      - from: resource_attribute
+        name: k8s.pod.name
+      - from: resource_attribute
+        name: k8s.namespace.name
+      - from: resource_attribute
+        name: k8s.node.name
+    - sources:
+      - from: resource_attribute
+        name: k8s.pod.ip
+    - sources:
+      - from: resource_attribute
+        name: k8s.pod.name
+      - from: resource_attribute
+        name: k8s.namespace.name
+    - sources:
+      - from: connection
+  partitioning/tenant-logs:
+    keys:
+      tenant_header_0: Concat([log.attributes["mt.g.env"], "/", log.attributes["mt.g.dc"]], "")
+      tenant_header_1: log.attributes["mt.tenant"]
+  partitioning/tenant-metrics:
+    keys:
+      tenant_header_0: Concat([datapoint.attributes["mt.g.env"], "/", datapoint.attributes["mt.g.dc"]], "")
+      tenant_header_1: datapoint.attributes["mt.tenant"]
+  resource/hostname:
+    attributes:
+    - action: insert
+      from_attribute: k8s.node.name
+      key: host.name
+  resource_detection/env:
+    detectors:
+    - env
+    - k8s_api
+    override: false
+    timeout: 2s
+  transform/tenant-cleanup-logs:
+    error_mode: ignore
+    log_statements:
+    - context: log
+      statements:
+      - delete_matching_keys(log.attributes, "^mt\\.")
+  transform/tenant-cleanup-metrics:
+    error_mode: ignore
+    metric_statements:
+    - context: datapoint
+      statements:
+      - delete_matching_keys(datapoint.attributes, "^mt\\.")
+  transform/tenant-logs:
+    error_mode: ignore
+    log_statements:
+    - context: log
+      statements:
+      - delete_matching_keys(log.attributes, "^mt\\.")
+      - set(log.attributes["mt.ns"], resource.attributes["k8s.namespace.name"]) where IsMatch(resource.attributes["k8s.namespace.name"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")
+      - set(log.attributes["mt.tenant"], ExtractPatterns(log.attributes["mt.ns"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["tenant"]) where log.attributes["mt.ns"] != nil
+      - set(log.attributes["mt.g.dc"], ExtractPatterns(log.attributes["mt.ns"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["dc"]) where log.attributes["mt.ns"] != nil
+      - set(log.attributes["mt.g.env"], ExtractPatterns(log.attributes["mt.ns"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["env"]) where log.attributes["mt.ns"] != nil
+  transform/tenant-metrics:
+    error_mode: ignore
+    metric_statements:
+    - context: datapoint
+      statements:
+      - delete_matching_keys(datapoint.attributes, "^mt\\.")
+      - set(datapoint.attributes["mt.ns"], datapoint.attributes["namespace"]) where IsMatch(datapoint.attributes["namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")
+      - set(datapoint.attributes["mt.ns"], resource.attributes["k8s.namespace.name"]) where IsMatch(resource.attributes["k8s.namespace.name"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")
+      - set(datapoint.attributes["mt.tenant"], ExtractPatterns(datapoint.attributes["mt.ns"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["tenant"]) where datapoint.attributes["mt.ns"] != nil
+      - set(datapoint.attributes["mt.g.dc"], ExtractPatterns(datapoint.attributes["mt.ns"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["dc"]) where datapoint.attributes["mt.ns"] != nil
+      - set(datapoint.attributes["mt.g.env"], ExtractPatterns(datapoint.attributes["mt.ns"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["env"]) where datapoint.attributes["mt.ns"] != nil
+receivers:
+  k8s_objects:
+    k8s_leader_elector: k8s_leader_elector/k8s_objects
+    objects:
+    - exclude_watch_type:
+      - DELETED
+      group: events.k8s.io
+      mode: watch
+      name: events
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+  prometheus/cadvisor:
+    config:
+      scrape_configs:
+      - authorization:
+          credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+          type: Bearer
+        job_name: kubelet
+        metric_relabel_configs:
+        - action: drop
+          regex: container_cpu_(load_average_10s|system_seconds_total|user_seconds_total)
+          source_labels:
+          - __name__
+        - action: drop
+          regex: container_fs_(io_current|reads_merged_total|sector_reads_total|sector_writes_total|writes_merged_total)
+          source_labels:
+          - __name__
+        - action: drop
+          regex: container_memory_(mapped_file|swap)
+          source_labels:
+          - __name__
+        - action: drop
+          regex: container_(file_descriptors|tasks_state|threads_max)
+          source_labels:
+          - __name__
+        - action: drop
+          regex: container_spec.*
+          source_labels:
+          - __name__
+        - action: drop
+          regex: .+;
+          source_labels:
+          - id
+          - pod
+        metrics_path: /metrics/cadvisor
+        relabel_configs:
+        - replacement: ${env:OTEL_K8S_NODE_NAME}
+          target_label: node
+        scheme: https
+        scrape_interval: 30s
+        scrape_timeout: 10s
+        static_configs:
+        - targets:
+          - ${env:OTEL_K8S_NODE_IP}:10250
+        tls_config:
+          ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+          insecure_skip_verify: true
+  prometheus/kube_state_metrics:
+    config:
+      scrape_configs:
+      - honor_labels: true
+        job_name: kube-state-metrics
+        kubernetes_sd_configs:
+        - namespaces:
+            names:
+            - obs
+          role: pod
+          selectors:
+          - field: spec.nodeName=${env:OTEL_K8S_NODE_NAME}
+            label: app.kubernetes.io/name=kube-state-metrics,app.kubernetes.io/instance=t
+            role: pod
+        relabel_configs:
+        - action: keep
+          regex: http
+          source_labels:
+          - __meta_kubernetes_pod_container_port_name
+        - action: keep
+          regex: Running
+          source_labels:
+          - __meta_kubernetes_pod_phase
+        scrape_interval: 30s
+        scrape_timeout: 10s
+  prometheus/kubelet:
+    config:
+      scrape_configs:
+      - authorization:
+          credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+          type: Bearer
+        job_name: kubelet
+        metrics_path: /metrics
+        relabel_configs:
+        - replacement: ${env:OTEL_K8S_NODE_NAME}
+          target_label: node
+        - replacement: /metrics
+          target_label: metrics_path
+        scheme: https
+        scrape_interval: 30s
+        scrape_timeout: 10s
+        static_configs:
+        - targets:
+          - ${env:OTEL_K8S_NODE_IP}:10250
+        tls_config:
+          ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+          insecure_skip_verify: true
+  prometheus/node_exporter:
+    config:
+      scrape_configs:
+      - job_name: node-exporter
+        relabel_configs:
+        - replacement: ${env:OTEL_K8S_NODE_NAME}
+          target_label: node
+        scrape_interval: 30s
+        scrape_timeout: 10s
+        static_configs:
+        - targets:
+          - ${env:OTEL_K8S_NODE_IP}:9100
+  prometheus/pod_annotations:
+    config:
+      scrape_configs:
+      - job_name: kubernetes-pods
+        kubernetes_sd_configs:
+        - role: pod
+          selectors:
+          - field: spec.nodeName=${env:OTEL_K8S_NODE_NAME}
+            label: app.kubernetes.io/component!=opentelemetry-collector
+            role: pod
+        relabel_configs:
+        - action: keep
+          regex: true
+          source_labels:
+          - __meta_kubernetes_pod_annotation_prometheus_io_scrape
+        - action: drop
+          regex: true
+          source_labels:
+          - __meta_kubernetes_pod_annotation_prometheus_io_scrape_slow
+        - action: replace
+          regex: (https?)
+          source_labels:
+          - __meta_kubernetes_pod_annotation_prometheus_io_scheme
+          target_label: __scheme__
+        - action: replace
+          regex: (.+)
+          source_labels:
+          - __meta_kubernetes_pod_annotation_prometheus_io_path
+          target_label: __metrics_path__
+        - action: replace
+          regex: ([^:]+)(?::\d+)?;(\d+)
+          replacement: $$1:$$2
+          source_labels:
+          - __address__
+          - __meta_kubernetes_pod_annotation_prometheus_io_port
+          target_label: __address__
+        - action: labelmap
+          regex: __meta_kubernetes_pod_annotation_prometheus_io_param_(.+)
+          replacement: __param_$$1
+        - action: labelmap
+          regex: __meta_kubernetes_pod_label_(.+)
+        - action: replace
+          source_labels:
+          - __meta_kubernetes_namespace
+          target_label: namespace
+        - action: replace
+          source_labels:
+          - __meta_kubernetes_pod_name
+          target_label: pod
+        - action: replace
+          source_labels:
+          - __meta_kubernetes_pod_node_name
+          target_label: node
+        - action: drop
+          regex: Pending|Succeeded|Failed|Completed
+          source_labels:
+          - __meta_kubernetes_pod_phase
+        - action: replace
+          source_labels:
+          - __meta_kubernetes_pod_label_app_kubernetes_io_name
+          target_label: job
+        scrape_interval: 30s
+        scrape_timeout: 10s
+service:
+  extensions:
+  - k8s_leader_elector/k8s_objects
+  - headers_setter/tenant
+  pipelines:
+    logs:
+      exporters:
+      - debug
+      processors:
+      - k8s_attributes
+      - resource_detection/env
+      - resource/hostname
+      - batch
+      receivers:
+      - otlp
+      - k8s_objects
+    logs/platform:
+      exporters:
+      - otlp_http/platform-logs-central
+      processors:
+      - k8s_attributes
+      - resource_detection/env
+      - resource/hostname
+      - filter/platform-logs
+      - batch
+      receivers:
+      - otlp
+      - k8s_objects
+    logs/tenant:
+      exporters:
+      - routing/tenant-logs
+      processors:
+      - k8s_attributes
+      - resource_detection/env
+      - resource/hostname
+      - transform/tenant-logs
+      - filter/tenant-logs
+      - batch
+      receivers:
+      - otlp
+      - k8s_objects
+    logs/tenant-dev-dc1:
+      exporters:
+      - otlp_http/tenant-dev-dc1-logs-loki
+      processors:
+      - partitioning/tenant-logs
+      - transform/tenant-cleanup-logs
+      receivers:
+      - routing/tenant-logs
+    logs/tenant-unmatched:
+      exporters:
+      - debug/tenant-unmatched
+      processors:
+      - transform/tenant-cleanup-logs
+      receivers:
+      - routing/tenant-logs
+    metrics:
+      exporters:
+      - debug
+      processors:
+      - k8s_attributes
+      - resource_detection/env
+      - resource/hostname
+      - batch
+      receivers:
+      - otlp
+      - prometheus/node_exporter
+      - prometheus/cadvisor
+      - prometheus/pod_annotations
+      - prometheus/kubelet
+      - prometheus/kube_state_metrics
+    metrics/platform:
+      exporters:
+      - otlp_http/platform-metrics-central
+      processors:
+      - k8s_attributes
+      - resource_detection/env
+      - resource/hostname
+      - filter/platform-metrics
+      - batch
+      receivers:
+      - otlp
+      - prometheus/node_exporter
+      - prometheus/cadvisor
+      - prometheus/pod_annotations
+      - prometheus/kubelet
+      - prometheus/kube_state_metrics
+    metrics/tenant:
+      exporters:
+      - routing/tenant-metrics
+      processors:
+      - k8s_attributes
+      - resource_detection/env
+      - resource/hostname
+      - transform/tenant-metrics
+      - filter/tenant-metrics
+      - batch
+      receivers:
+      - otlp
+      - prometheus/node_exporter
+      - prometheus/cadvisor
+      - prometheus/pod_annotations
+      - prometheus/kubelet
+      - prometheus/kube_state_metrics
+    metrics/tenant-dev-dc1:
+      exporters:
+      - otlp_http/tenant-dev-dc1-metrics-mimir
+      processors:
+      - partitioning/tenant-metrics
+      - transform/tenant-cleanup-metrics
+      receivers:
+      - routing/tenant-metrics
+    metrics/tenant-prod-dc1:
+      exporters:
+      - otlp_http/tenant-prod-dc1-metrics-mimir
+      processors:
+      - partitioning/tenant-metrics
+      - transform/tenant-cleanup-metrics
+      receivers:
+      - routing/tenant-metrics
+    metrics/tenant-unmatched:
+      exporters:
+      - debug/tenant-unmatched
+      processors:
+      - transform/tenant-cleanup-metrics
+      receivers:
+      - routing/tenant-metrics
+    traces:
+      exporters:
+      - debug
+      processors:
+      - k8s_attributes
+      - resource_detection/env
+      - resource/hostname
+      - batch
+      receivers:
+      - otlp

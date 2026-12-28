@@ -1,0 +1,39 @@
+# hostel values for the kind test cluster. Tenant namespaces look like
+# id001-shop-dev: tenant id001, environment dev.
+clusterName: kind-hostel
+tenantNamespaceSelector:
+  matchType: regex
+  # `staging` is a valid tenant environment without a destination on purpose:
+  # its data must be dropped, not sent to another backend.
+  pattern: "(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|staging)"
+tenantHeaders:
+  X-Scope-OrgID: "{tenant}"
+# Platform data shares the prod backends under its own `platform` org.
+platformExporters:
+  metrics:
+    - name: mimir
+      type: otlp_http
+      endpoint: http://mimir-prod.backends.svc.cluster.local:8080/otlp
+      config: {headers: {X-Scope-OrgID: platform}}
+  logs:
+    - name: loki
+      type: otlp_http
+      endpoint: http://loki-prod.backends.svc.cluster.local:3100/otlp
+      config: {headers: {X-Scope-OrgID: platform}}
+tenantDestinations:
+  - name: dev
+    match: {env: dev}
+    exporters:
+      metrics: [{name: mimir, type: otlp_http, endpoint: "http://mimir-dev.backends.svc.cluster.local:8080/otlp"}]
+      logs: [{name: loki, type: otlp_http, endpoint: "http://loki-dev.backends.svc.cluster.local:3100/otlp"}]
+  - name: prod
+    match: {env: prod}
+    exporters:
+      metrics: [{name: mimir, type: otlp_http, endpoint: "http://mimir-prod.backends.svc.cluster.local:8080/otlp"}]
+      logs: [{name: loki, type: otlp_http, endpoint: "http://loki-prod.backends.svc.cluster.local:3100/otlp"}]
+# The chart's default needs cert-manager for the operator webhook certificate;
+# let Helm generate a self-signed one instead.
+opentelemetry-operator:
+  admissionWebhooks:
+    certManager: {enabled: false}
+    autoGenerateCert: {enabled: true}
