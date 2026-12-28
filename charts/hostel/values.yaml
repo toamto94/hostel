@@ -167,6 +167,10 @@ opentelemetry-operator:
     # -- Policy for handling failures
     # Setting this allows for an installation of the otel operator at the same time as the custom resources it manages.
     failurePolicy: "Ignore"
+    certManager:
+      # -- Issue the operator webhook certificate with cert-manager (must be installed first; recommended for production).
+      # When false, Helm generates a self-signed certificate, valid for 365 days and renewed by every `helm upgrade`.
+      enabled: false
 
   # -- This is disabled by default, as doing so creates a race condition with helm.
   # https://github.com/open-telemetry/opentelemetry-helm-charts/issues/677

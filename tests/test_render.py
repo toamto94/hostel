@@ -26,6 +26,14 @@ def test_readme_quick_start_renders(tmp_path):
     assert {"metrics/platform", "metrics/tenant", "metrics/tenant-dev-dc1"} <= set(pipelines)
 
 
+def test_cert_manager_is_optional(tmp_path):
+    """The default install must work on a cluster without cert-manager."""
+    issuer = "apiVersion: cert-manager.io/"
+    assert issuer not in helm_template().stdout
+    enabled = {"opentelemetry-operator": {"admissionWebhooks": {"certManager": {"enabled": True}}}}
+    assert issuer in helm_template(values=enabled, tmp_path=tmp_path).stdout
+
+
 def test_defaults_add_no_multi_tenant_pipelines():
     for spec in collectors(helm_template()).values():
         assert not [p for p in spec["config"]["service"]["pipelines"] if "/" in p]

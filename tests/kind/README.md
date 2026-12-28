@@ -48,10 +48,3 @@ OTLP. Each item carries the namespace it really comes from (`probe_ns`).
 curl -G -H 'X-Scope-OrgID: id001' http://localhost:30201/prometheus/api/v1/query \
   --data-urlencode 'query=count by (namespace) (kube_pod_info)'
 ```
-
-## Known failures
-
-Found with this setup, not yet fixed (2026-12-28):
-
-- **The chart needs cert-manager by default**, so a plain install fails without
-  it. `hostel-values.yaml` uses a generated certificate instead.
