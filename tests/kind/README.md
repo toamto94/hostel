@@ -22,6 +22,21 @@ its own. After changing the chart or `hostel-values.yaml`, run
 Look around with `kubectl --context kind-hostel get pods -A`. Grafana with a
 dashboard over all four endpoints is at <http://localhost:30300>, no login.
 
+### Your own values
+
+Git ignores `local/` in the repository root. Put only the settings you want to
+change in `local/values.yaml`; they apply on top of `hostel-values.yaml`:
+
+```console
+mkdir -p local && touch local/values.yaml
+tests/kind/kind.sh hostel -f "$PWD/local/values.yaml"
+```
+
+Run the second line from the repository root after every edit. The path must be
+absolute. Lists such as `tenantDestinations` are replaced as a whole, so write
+them out in full. Running `up`, or `hostel` without `-f`, goes back to the test
+values; `verify` expects those too.
+
 ## What it contains
 
 Three workers, each running pods of several tenants. Two probe pods per
