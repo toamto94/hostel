@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
@@ -259,6 +260,23 @@ def test_full_config_is_valid(rendered, otelcol, tmp_path, name):
     path.write_text(yaml.safe_dump(local_config(rendered[name]["config"], tmp_path)))
     result = subprocess.run([otelcol, "validate", f"--config=file:{path}"], capture_output=True, text=True, env=ENV)
     assert result.returncode == 0, result.stderr
+
+
+def test_sender_is_told_to_retry_when_memory_is_short(rendered, otelcol, backend, tmp_path):
+    config = runnable_config(rendered["t-daemon"]["config"], tmp_path, backend.server_port)
+    port = free_port()
+    config["receivers"]["otlp"]["protocols"] = {"http": {"endpoint": f"127.0.0.1:{port}"}}
+    config["processors"]["memory_limiter"] = {"check_interval": "100ms", "limit_mib": 2, "spike_limit_mib": 1}
+    collector = Collector(otelcol, config, tmp_path)
+    try:
+        collector.wait(lambda: "Refusing data" in collector.log.read_text())
+        body = json.dumps({"resourceLogs": [{"scopeLogs": [{"logRecords": [{"body": {"stringValue": "x"}}]}]}]})
+        request = urllib.request.Request(f"http://127.0.0.1:{port}/v1/logs", body.encode(), {"Content-Type": "application/json"})
+        with pytest.raises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(request, timeout=10)
+        assert error.value.code == 503
+    finally:
+        collector.stop()
 
 
 @pytest.fixture

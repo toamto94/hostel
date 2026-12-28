@@ -36,10 +36,6 @@ extensions:
       from_context: tenant_header_1
       key: X-Scope-OrgID
 processors:
-  batch:
-    send_batch_max_size: 1500
-    send_batch_size: 1000
-    timeout: 1s
   filter/platform-logs:
     error_mode: ignore
     log_conditions:
@@ -109,10 +105,19 @@ processors:
         name: k8s.namespace.name
     - sources:
       - from: connection
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 75
+    spike_limit_percentage: 25
   partitioning/tenant-logs:
     keys:
       tenant_header_0: Concat([log.attributes["mt.g.env"], "/", log.attributes["mt.g.dc"]], "")
       tenant_header_1: log.attributes["mt.tenant"]
+  queue_batch:
+    batch:
+      flush_timeout: 1s
+      max_size: 1500
+      min_size: 1000
   resource/hostname:
     attributes:
     - action: insert
@@ -161,37 +166,29 @@ service:
   - file_storage
   - headers_setter/tenant
   pipelines:
-    logs:
-      exporters:
-      - debug
-      processors:
-      - k8s_attributes
-      - resource_detection/env
-      - resource/hostname
-      - batch
-      receivers:
-      - file_log
     logs/platform:
       exporters:
       - otlp_http/platform-logs-central
       processors:
+      - memory_limiter
       - k8s_attributes
       - resource_detection/env
       - resource/hostname
       - filter/platform-logs
-      - batch
+      - queue_batch
       receivers:
       - file_log
     logs/tenant:
       exporters:
       - routing/tenant-logs
       processors:
+      - memory_limiter
       - k8s_attributes
       - resource_detection/env
       - resource/hostname
       - transform/tenant-logs
       - filter/tenant-logs
-      - batch
+      - queue_batch
       receivers:
       - file_log
     logs/tenant-dev-dc1:

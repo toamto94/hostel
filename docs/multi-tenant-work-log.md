@@ -16,9 +16,9 @@ per tenant), `tenantDestinations` with per-signal exporters and per-exporter
 **Next action (proposed order, not yet confirmed by Tom; see "Status assessment"):** 1. automated tests
 (done: render, local routing and kind end-to-end tests, see `tests/`); 2. fix the
 chart bugs found by the first cluster run and tenant spoofing (done, see session
-history); 3. resource hardening (`memory_limiter` first in every
-pipeline, resource limits, replace deprecated `batch`, drop the redundant base
-pipelines); 4. per-tenant isolation. Later, optional step 2 of the tenant
+history); 3. resource hardening (done, see session history); 4. per-tenant
+isolation, starting with backend outages: evaluate an on-disk exporter queue, so
+that one dead backend neither delays nor loses other tenants' data. Later, optional step 2 of the tenant
 model: a controller as dynamic source of `tenantDestinations`.
 
 **Gaps found by the controller-design comparison (see session history):**
@@ -415,10 +415,7 @@ signal. Logs use the `log` OTTL context and the resource namespace only (no
   `<type>/tenant-<dest>-<signal>-<name>`; shared `debug/tenant-unmatched` and
   `headers_setter/tenant`.
 
-Known gaps: the base `logs`/`metrics` pipelines still process everything and
-export to `debug`, so each item passes the processors three times; no
-`memory_limiter` or resource limits; `batch` processor deprecated in 0.167;
-platform logs keep inbound `mt.*` attributes from OTLP senders (harmless, not
+Known gap: platform logs keep inbound `mt.*` attributes from OTLP senders (harmless, not
 used for platform routing).
 
 ## Status assessment (2026-12-27)
@@ -436,7 +433,7 @@ Weaknesses, in priority order:
 2. No automated tests for about 450 lines of template logic that generate
    the collector config; every check was manual, so upstream syncs and
    refactors can break routing silently.
-3. Resources: no `memory_limiter` or resource limits; base pipelines process
+3. Resources (fixed on 2026-12-28): no `memory_limiter` or resource limits; base pipelines process
    every item a second time only for `debug`; `batch` deprecated in 0.167.
    A `memory_limiter` cannot be placed first today because the
    `kubernetesAttributes` preset always puts `k8s_attributes` first; this
@@ -459,9 +456,10 @@ Weaknesses, in priority order:
   (`collectors.<name>.config.service.pipelines.<signal>.processors`). The list
   replaces the default, so write it out in full. The `<signal>/platform` and
   `<signal>/tenant` pipelines copy the final list and insert their filters
-  before `batch`, so one entry covers all three.
+  before `queue_batch` (or `batch`), so one entry covers all three. The chart then
+  removes the base pipeline if it only exports to `debug`.
 - The chart changes that list: the `kubernetesAttributes` preset puts
-  `k8s_attributes` first, and `rewriteDeprecatedComponentNames` renames old
+  `k8s_attributes` first, `memory_limiter` is then moved before it, and `rewriteDeprecatedComponentNames` renames old
   names (e.g. `resourcedetection/env` -> `resource_detection/env`).
 - `defaultCRConfig.config.processors` makes a definition available to all
   collectors, but pipeline lists are not merged.
@@ -496,7 +494,7 @@ These are design criteria to confirm, not implemented guarantees.
 | Agree tenant/backend contract | Metrics and logs done | Concrete mapping, backend interface, unknown-tenant policy, shared-telemetry policy |
 | Trace current rendered pipelines | Metrics and logs done | Logs/metrics source inventory, metadata propagation, processor order, component availability, scrape ownership |
 | Design minimal chart changes | Metrics and logs done | Agreed values interface, routing topology, isolation boundaries, upgrade compatibility |
-| Implement configuration | Metrics and logs done; resource hardening pending | Collection, enrichment, routing, export, secret references, and related documentation |
+| Implement configuration | Metrics, logs and resource hardening done | Collection, enrichment, routing, export, secret references, and related documentation |
 | Validate behavior | Local render, `otelcol validate` and end-to-end done; real cluster pending | Render checks, Collector config validation, and end-to-end isolation/failure checks |
 | Document deployment and operations | Pending | Installation example, troubleshooting, onboarding/offboarding, and final resume state |
 
@@ -1012,3 +1010,50 @@ Assessment (asked by Tom: which approach is better):
   Not installed with a real cert-manager.
 - Trade-off: the certificate expires after 365 days without a `helm upgrade`.
   Tools that render with `helm template` get a new certificate every time.
+
+### 2026-12-28 - Resource hardening
+
+- `memory_limiter` is an ordinary entry in the default processor lists; no new
+  value. `applyMultiTenantConfig` moves it to the front at the end, before
+  `k8s_attributes` and the pushed identity processors. It changes no data, so the
+  spoofing protection is unaffected. Pipelines behind the routing connector have
+  none: refusing there would lose data that was already accepted.
+- 512 MiB memory limit for `daemon` and `logs`, no CPU limit. Idle use in the
+  kind cluster is 75 to 117 MB per pod; this says little about large clusters.
+- `GOMEMLIMIT` is 80% of the limit (Collector recommendation). The operator would
+  set 100%.
+- `limit_percentage` 75 and `spike_limit_percentage` 25: with the usual 80/20 the
+  container peaked at 504 MiB in the test below, with 75/25 at 407 MiB.
+- `batch` is deprecated since 2026-11-24. Replaced by the `queue_batch` processor,
+  not by exporter batching: exporters are free-form (some have no
+  `sending_queue`), and `queue_batch` keeps two properties of `batch`: it blocks
+  when full, and it hides exporter errors from the receiver. Otherwise a full
+  queue of one backend would make receivers send the whole batch again, which
+  duplicates data of other tenants (receiver retries, from source reading).
+- Base `metrics` and `logs` pipelines are removed if a platform or tenant path
+  exists and `debug` is their only exporter. `traces` is unchanged.
+- Overload test with the real 0.167.0 image and the `logs` config without
+  `k8s_attributes`: 512 MiB container, 700000 lines of 1 KB waiting for a tenant
+  whose backend is down for 35 s, and a platform namespace writing 5 lines per
+  second to a healthy backend. One run each unless noted, 65 s:
+
+  | Config | Out-of-memory restarts | Peak | Healthy backend: median / max delay | Lost |
+  | --- | --- | --- | --- | --- |
+  | before | 7 | 511 MiB | 3.4 s / 10.7 s, 149 of 275 lines duplicated | none |
+  | now (two runs) | 0 | 407 MiB | 34 s / 62 s, no duplicates | none seen |
+  | now, `sending_queue` limited to 50 MB | 0 | 381 MiB | 0.8 s / 10.3 s | about 94% of the waiting lines of the dead backend |
+
+  "None seen": one of the two runs had 1000 lines not yet delivered at the end.
+- Consequence: the collector survives, but the outage of one backend delays every
+  tenant on the node, longer than the restarts did. Not solved here, because the
+  alternative loses data. An on-disk queue (`sending_queue.storage`) might avoid
+  both; request metadata survives it according to the exporterhelper README.
+- A refusal can duplicate a few items: the limiter may switch between the platform
+  and the tenant pipeline, and the receiver then sends both again (100 lines in
+  one run).
+- Validated: render and routing tests, and the end-to-end tests in a kind cluster.
+  Not tested: metrics overload, many tenants, load over hours.
+- Found on the way, also with the old chart: Mimir rejects some `target_info`
+  samples as out of order, 0 to 6 per pod and minute, varying by pod. Only the
+  `kubelet` job was seen; probably because the kubelet and cAdvisor receivers share
+  job and instance and so write the same series. Not fixed.

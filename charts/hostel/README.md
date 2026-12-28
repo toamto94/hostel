@@ -82,9 +82,34 @@ helm install hostel hostel/charts/hostel \
 More examples (one destination per environment and datacenter, Kafka topic
 per tenant) are in the comments of `values.yaml`.
 
+## Overload
+
+Each collector pod may use 512 MiB of memory (`collectors.<name>.resources`); raise
+this for busy nodes. The other settings follow from the limit:
+
+- `memory_limiter` runs first in every pipeline and refuses new data when the heap
+  reaches 50% of the limit. OTLP senders are told to retry, container logs are read
+  again later, and scraped metrics are lost for that interval.
+- `GOMEMLIMIT` is 80% of the limit, so memory is cleaned up earlier. Set it in
+  `env` to override it.
+
+By default a backend outage delays all tenants but keeps as much data as possible.
+To keep other tenants flowing instead, limit the queue of an exporter. Data that
+does not fit is dropped:
+
+```yaml
+config: {sending_queue: {sizer: bytes, queue_size: 50000000}}
+```
+
+The `metrics` and `logs` pipelines, which only print a summary with the `debug`
+exporter, are left out when a platform or tenant path replaces them. Give such a
+pipeline another exporter to keep it.
+
 ## Limitations
 
-- No `memory_limiter` or resource limits by default.
+- All tenants on a node share the memory of its collectors. If a backend is down
+  for long, its waiting data can fill that memory, and then data of all tenants is
+  refused until there is room again (see "Overload").
 - The operator webhook certificate is self-signed and expires after 365 days;
   every `helm upgrade` renews it. If cert-manager is installed, set
   `opentelemetry-operator.admissionWebhooks.certManager.enabled: true` instead.
@@ -121,7 +146,7 @@ Design decisions, validation evidence and open work:
 | clusterRole.annotations | object | `{}` | Annotations for the cluster role |
 | clusterRole.enabled | bool | `true` | Whether the cluster role is enabled or not |
 | clusterRole.rules | list | `[]` | Rules for the cluster role |
-| collectors.daemon.config | object | OTLP receiver, `resourcedetection/env`, `resource/hostname` and `batch` processors, `debug` exporter for traces, metrics and logs, see [values.yaml](./values.yaml) | Configuration options for the collector, layered on top of `defaultCRConfig.config`. |
+| collectors.daemon.config | object | OTLP receiver, `memory_limiter`, `resourcedetection/env`, `resource/hostname` and `queue_batch` processors, `debug` exporter for traces, metrics and logs, see [values.yaml](./values.yaml) | Configuration options for the collector, layered on top of `defaultCRConfig.config`. |
 | collectors.daemon.enabled | bool | `true` |  |
 | collectors.daemon.mode | string | `"daemonset"` |  |
 | collectors.daemon.presets.annotationDiscovery.logs.enabled | bool | `false` |  |
@@ -143,9 +168,11 @@ Design decisions, validation evidence and open work:
 | collectors.daemon.presets.resourceDetection.k8s_api.enabled | bool | `true` |  |
 | collectors.daemon.presets.tenantLogs.enabled | bool | `true` |  |
 | collectors.daemon.presets.tenantMetrics.enabled | bool | `true` |  |
+| collectors.daemon.resources | object | `{"limits":{"memory":"512Mi"},"requests":{"cpu":"100m","memory":"256Mi"}}` | The memory limit also sets GOMEMLIMIT (80%) and the `memory_limiter` thresholds. No CPU limit, because throttling delays exports and fills the queues. |
 | collectors.daemon.scrape_configs_file | string | `""` | A scrape config file loaded into the daemon collector's prometheus receiver. Mutually exclusive with `presets.prometheus.*`, which this chart uses by default. |
 | collectors.daemon.suffix | string | `"daemon"` |  |
-| collectors.logs | object | `{"config":{"exporters":{"debug":{}},"processors":{"batch":{"send_batch_max_size":1500,"send_batch_size":1000,"timeout":"1s"},"resource/hostname":{"attributes":[{"action":"insert","from_attribute":"k8s.node.name","key":"host.name"}]},"resourcedetection/env":{"override":false,"timeout":"2s"}},"service":{"pipelines":{"logs":{"exporters":["debug"],"processors":["resourcedetection/env","resource/hostname","batch"],"receivers":[]}}}},"enabled":true,"mode":"daemonset","presets":{"kubernetesAttributes":{"enabled":true},"logsCollection":{"enabled":true,"includeCollectorLogs":false,"storeCheckpoints":true},"platformLogs":{"enabled":true},"resourceDetection":{"env":{"enabled":true},"k8s_api":{"enabled":true}},"tenantLogs":{"enabled":true}},"suffix":"logs"}` | Container log files of each node. Separate from `daemon` so log volume cannot starve metrics, and only this collector runs as root (to read /var/log/pods and store read offsets on the host). |
+| collectors.logs | object | `{"config":{"exporters":{"debug":{}},"processors":{"memory_limiter":{"check_interval":"1s","limit_percentage":75,"spike_limit_percentage":25},"queue_batch":{"batch":{"flush_timeout":"1s","max_size":1500,"min_size":1000}},"resource/hostname":{"attributes":[{"action":"insert","from_attribute":"k8s.node.name","key":"host.name"}]},"resourcedetection/env":{"override":false,"timeout":"2s"}},"service":{"pipelines":{"logs":{"exporters":["debug"],"processors":["memory_limiter","resourcedetection/env","resource/hostname","queue_batch"],"receivers":[]}}}},"enabled":true,"mode":"daemonset","presets":{"kubernetesAttributes":{"enabled":true},"logsCollection":{"enabled":true,"includeCollectorLogs":false,"storeCheckpoints":true},"platformLogs":{"enabled":true},"resourceDetection":{"env":{"enabled":true},"k8s_api":{"enabled":true}},"tenantLogs":{"enabled":true}},"resources":{"limits":{"memory":"512Mi"},"requests":{"cpu":"100m","memory":"256Mi"}},"suffix":"logs"}` | Container log files of each node. Separate from `daemon` so log volume cannot starve metrics, and only this collector runs as root (to read /var/log/pods and store read offsets on the host). |
+| collectors.logs.resources | object | `{"limits":{"memory":"512Mi"},"requests":{"cpu":"100m","memory":"256Mi"}}` | The memory limit also sets GOMEMLIMIT (80%) and the `memory_limiter` thresholds. No CPU limit, because throttling delays exports and fills the queues. |
 | commonLabels | object | `{}` | Labels applied to all first-party resources rendered by this chart. Chart-required labels and selectors always take precedence over these values. |
 | coreDns | object | disabled (`enabled: false`), see [values.yaml](./values.yaml) | Component scraping coreDns. Use either this or kubeDns |
 | crds.installOtel | bool | `true` | Control whether the opentelemetry.io CRDS should be installed. |

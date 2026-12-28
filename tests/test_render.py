@@ -64,6 +64,37 @@ def test_pod_scrape_keeps_job_without_name_label(rendered):
     assert rules and all(r.get("regex") == "(.+)" for r in rules)
 
 
+def test_memory_limiter_comes_first(rendered):
+    """Also before the processors that presets and the multi-tenant paths put first."""
+    for spec in rendered.values():
+        for name, pipeline in spec["config"]["service"]["pipelines"].items():
+            # Data from the routing connector has already passed the limiter.
+            fed_by_connector = pipeline["receivers"][0].startswith("routing/")
+            assert (pipeline["processors"][0] == "memory_limiter") != fed_by_connector, name
+
+
+def test_base_pipeline_stays_if_it_has_an_own_exporter(tmp_path):
+    pipelines = {"logs": {"exporters": ["debug", "debug/all"]}}
+    overlay = {"collectors": {"daemon": {"config": {"exporters": {"debug/all": {}}, "service": {"pipelines": pipelines}}}}}
+    config = collectors(helm_template(VALUES, values=overlay, tmp_path=tmp_path))["t-daemon"]["config"]
+    assert "logs" in config["service"]["pipelines"]
+    assert "metrics" not in config["service"]["pipelines"]
+
+
+@pytest.mark.parametrize(
+    "daemon, expected",
+    [
+        ({}, [str(512 * 2**20 * 8 // 10)]),
+        ({"resources": {"limits": {"memory": "1.5Gi"}}}, [str(int(1.5 * 2**30 * 0.8))]),
+        ({"resources": {"limits": {"memory": None}}}, []),  # the operator sets it
+        ({"env": [{"name": "GOMEMLIMIT", "value": "100MiB"}]}, ["100MiB"]),
+    ],
+)
+def test_go_memory_limit_follows_the_container_limit(tmp_path, daemon, expected):
+    spec = collectors(helm_template(values={"collectors": {"daemon": daemon}}, tmp_path=tmp_path))["t-daemon"]
+    assert [e["value"] for e in spec["env"] if e["name"] == "GOMEMLIMIT"] == expected
+
+
 @pytest.mark.parametrize(
     "overlay, message",
     [

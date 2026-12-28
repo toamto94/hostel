@@ -61,10 +61,6 @@ extensions:
     lease_name: k8s.objects.receiver.opentelemetry.io
     lease_namespace: obs
 processors:
-  batch:
-    send_batch_max_size: 1500
-    send_batch_size: 1000
-    timeout: 1s
   filter/platform-logs:
     error_mode: ignore
     log_conditions:
@@ -174,6 +170,10 @@ processors:
     - sources:
       - from: connection
     pod_delete_grace_period: 10s
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 75
+    spike_limit_percentage: 25
   partitioning/tenant-logs:
     keys:
       tenant_header_0: Concat([log.attributes["mt.g.env"], "/", log.attributes["mt.g.dc"]], "")
@@ -182,6 +182,11 @@ processors:
     keys:
       tenant_header_0: Concat([datapoint.attributes["mt.g.env"], "/", datapoint.attributes["mt.g.dc"]], "")
       tenant_header_1: datapoint.attributes["mt.tenant"]
+  queue_batch:
+    batch:
+      flush_timeout: 1s
+      max_size: 1500
+      min_size: 1000
   resource/hostname:
     attributes:
     - action: insert
@@ -456,21 +461,11 @@ service:
   - k8s_leader_elector/k8s_objects
   - headers_setter/tenant
   pipelines:
-    logs:
-      exporters:
-      - debug
-      processors:
-      - k8s_attributes
-      - resource_detection/env
-      - resource/hostname
-      - batch
-      receivers:
-      - otlp
-      - k8s_objects
     logs/platform:
       exporters:
       - otlp_http/platform-logs-central
       processors:
+      - memory_limiter
       - transform/pushed-claims-logs
       - k8s_attributes/connection
       - transform/pushed-namespace-logs
@@ -479,7 +474,7 @@ service:
       - resource_detection/env
       - resource/hostname
       - filter/platform-logs
-      - batch
+      - queue_batch
       receivers:
       - otlp
       - k8s_objects
@@ -487,6 +482,7 @@ service:
       exporters:
       - routing/tenant-logs
       processors:
+      - memory_limiter
       - transform/pushed-claims-logs
       - k8s_attributes/connection
       - transform/pushed-namespace-logs
@@ -496,7 +492,7 @@ service:
       - resource/hostname
       - transform/tenant-logs
       - filter/tenant-logs
-      - batch
+      - queue_batch
       receivers:
       - otlp
       - k8s_objects
@@ -515,25 +511,11 @@ service:
       - transform/tenant-cleanup-logs
       receivers:
       - routing/tenant-logs
-    metrics:
-      exporters:
-      - debug
-      processors:
-      - k8s_attributes
-      - resource_detection/env
-      - resource/hostname
-      - batch
-      receivers:
-      - otlp
-      - prometheus/node_exporter
-      - prometheus/cadvisor
-      - prometheus/pod_annotations
-      - prometheus/kubelet
-      - prometheus/kube_state_metrics
     metrics/platform:
       exporters:
       - otlp_http/platform-metrics-central
       processors:
+      - memory_limiter
       - transform/pushed-claims-metrics
       - k8s_attributes/connection
       - transform/pushed-namespace-metrics
@@ -542,7 +524,7 @@ service:
       - resource_detection/env
       - resource/hostname
       - filter/platform-metrics
-      - batch
+      - queue_batch
       receivers:
       - otlp
       - prometheus/node_exporter
@@ -554,6 +536,7 @@ service:
       exporters:
       - routing/tenant-metrics
       processors:
+      - memory_limiter
       - transform/pushed-claims-metrics
       - k8s_attributes/connection
       - transform/pushed-namespace-metrics
@@ -563,7 +546,7 @@ service:
       - resource/hostname
       - transform/tenant-metrics
       - filter/tenant-metrics
-      - batch
+      - queue_batch
       receivers:
       - otlp
       - prometheus/node_exporter
@@ -598,9 +581,10 @@ service:
       exporters:
       - debug
       processors:
+      - memory_limiter
       - k8s_attributes
       - resource_detection/env
       - resource/hostname
-      - batch
+      - queue_batch
       receivers:
       - otlp
