@@ -80,11 +80,9 @@ per tenant) are in the comments of `values.yaml`.
 ## Limitations
 
 - No `memory_limiter` or resource limits by default.
-- Needs cert-manager in the cluster for the operator webhook, unless
-  `opentelemetry-operator.admissionWebhooks` sets `certManager.enabled: false`
-  and `autoGenerateCert.enabled: true`.
-- Known bugs: see
-  [tests/kind](https://github.com/toamto94/hostel/tree/main/tests/kind#known-failures).
+- The operator webhook certificate is self-signed and expires after 365 days;
+  every `helm upgrade` renews it. If cert-manager is installed, set
+  `opentelemetry-operator.admissionWebhooks.certManager.enabled: true` instead.
 - Requires the contrib Collector image, version 0.164 or later
   (`partitioning` processor).
 - Header and metadata templates cannot change case.
@@ -310,6 +308,7 @@ Design decisions, validation evidence and open work:
 | opAMPBridge.upgradeStrategy | string | `"automatic"` | Upgrade strategy for OpAMP bridge |
 | opAMPBridge.volumeMounts | list | `[]` | Volume mounts for OpAMP bridge |
 | opAMPBridge.volumes | list | `[]` | Volumes for OpAMP bridge |
+| opentelemetry-operator.admissionWebhooks.certManager.enabled | bool | `false` | Issue the operator webhook certificate with cert-manager (must be installed first; recommended for production). When false, Helm generates a self-signed certificate, valid for 365 days and renewed by every `helm upgrade`. |
 | opentelemetry-operator.admissionWebhooks.failurePolicy | string | `"Ignore"` | Policy for handling failures Setting this allows for an installation of the otel operator at the same time as the custom resources it manages. |
 | opentelemetry-operator.crds | object | `{"create":false}` | This is disabled by default, as doing so creates a race condition with helm. https://github.com/open-telemetry/opentelemetry-helm-charts/issues/677 Users of this chart should _never_ set this to be true. If a user wishes to install the CRDs through the opentelemetry-operator chart, it is recommended to install the opentelemetry-operator chart separately and prior to the installation of this chart. |
 | opentelemetry-operator.enabled | bool | `true` | Field indicating whether the operator is enabled or not |
