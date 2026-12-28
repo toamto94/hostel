@@ -5,7 +5,8 @@
 # Usage: hack/sync-upstream.sh <upstream-chart-version>
 #
 # Chart.yaml is rebuilt from the new upstream file with the fork's name,
-# version, description, maintainers and upstream annotations re-applied. Any
+# version, description, home, sources, maintainers and upstream annotations
+# re-applied. The chart README is generated from README.md.gotmpl (helm-docs). Any
 # other conflicts are left for manual resolution.
 set -euo pipefail
 
@@ -13,7 +14,7 @@ VERSION="${1:?usage: $0 <upstream-chart-version>}"
 UPSTREAM_BRANCH=upstream
 UPSTREAM_CHART=opentelemetry-kube-stack
 UPSTREAM_REPO=https://open-telemetry.github.io/opentelemetry-helm-charts
-CHART_DIR=charts/multi-tenant-kube-stack
+CHART_DIR=charts/hostel
 
 cd "$(git rev-parse --show-toplevel)"
 
@@ -55,7 +56,7 @@ if git show "$UPSTREAM_BRANCH:$CHART_DIR/Chart.yaml" | grep -q '^annotations:'; 
   exit 1
 fi
 
-echo "Merging '$UPSTREAM_BRANCH' (a Chart.yaml conflict is expected and resolved automatically)"
+echo "Merging '$UPSTREAM_BRANCH' (Chart.yaml and README.md conflicts are expected and resolved automatically)"
 if ! git merge --no-ff --no-commit "$UPSTREAM_BRANCH"; then
   if ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
     echo "error: merge could not start; inspect 'git status'" >&2
@@ -73,13 +74,18 @@ FORK_NAME=$(fork_block name | sed 's/^name: //')
 FORK_VERSION=$(fork_block version | sed 's/^version: //')
 FORK_DESCRIPTION=$(fork_block description)
 FORK_MAINTAINERS=$(fork_block maintainers)
+FORK_HOME=$(fork_block home)
+FORK_SOURCES=$(fork_block sources)
 git show "$UPSTREAM_BRANCH:$CHART_DIR/Chart.yaml" |
   FORK_DESCRIPTION="$FORK_DESCRIPTION" FORK_MAINTAINERS="$FORK_MAINTAINERS" \
+  FORK_HOME="$FORK_HOME" FORK_SOURCES="$FORK_SOURCES" \
   awk -v name="$FORK_NAME" -v version="$FORK_VERSION" '
     skip && /^[ -]/ { next }
     { skip = 0 }
     /^description:/ { print ENVIRON["FORK_DESCRIPTION"]; skip = 1; next }
     /^maintainers:/ { print ENVIRON["FORK_MAINTAINERS"]; skip = 1; next }
+    /^home:/ { print ENVIRON["FORK_HOME"]; skip = 1; next }
+    /^sources:/ { print ENVIRON["FORK_SOURCES"]; skip = 1; next }
     /^name: / { print "name: " name; next }
     /^version: / { print "version: " version; next }
     { print }
@@ -93,6 +99,17 @@ annotations:
   upstream-version: $VERSION
 EOF
 git add "$CHART_DIR/Chart.yaml"
+
+# The chart README is generated from the fork's README.md.gotmpl, never taken
+# from upstream.
+git checkout --quiet HEAD -- "$CHART_DIR/README.md"
+if command -v helm-docs >/dev/null; then
+  helm-docs --chart-search-root charts --chart-to-generate "$CHART_DIR" \
+    --skip-version-footer --log-level warning
+else
+  echo "warning: helm-docs not found; regenerate $CHART_DIR/README.md before releasing" >&2
+fi
+git add "$CHART_DIR/README.md"
 
 if ! git rev-parse -q --verify MERGE_HEAD >/dev/null && git diff --cached --quiet; then
   echo "'$TARGET_BRANCH' is already up to date with $UPSTREAM_CHART $VERSION"

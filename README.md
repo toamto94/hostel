@@ -7,9 +7,10 @@ the correct tenant backend.
 
 See [the implementation work log](docs/multi-tenant-work-log.md) for current
 status, decisions, open questions, and the exact point to resume after a break.
+Usage, quick start and current status: [chart README](charts/hostel/README.md).
 Contributors and AI agents: start with [AGENTS.md](AGENTS.md).
 
-The chart lives in `charts/multi-tenant-kube-stack`. It is a fork of the
+The chart lives in `charts/hostel`. It is a fork of the
 upstream `opentelemetry-kube-stack` chart; the pristine upstream chart is kept
 on the `upstream` branch. To update to a new upstream release, run from a
 clean `main`:
