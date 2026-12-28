@@ -37,7 +37,9 @@ nothing is pushed to `origin`.
 Read this document first when resuming. Update the status, decisions, unresolved
 questions, and next action at each meaningful milestone and before a break.
 Record completed work with file paths and actual validation outcomes. Do not
-record credentials or raw tenant telemetry here.
+record credentials or raw tenant telemetry here. This repository is public:
+do not record names, identifiers, endpoints or code of any company-internal
+setup; describe reference designs generically.
 
 ## Local validation recipe
 
