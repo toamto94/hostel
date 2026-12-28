@@ -7,6 +7,7 @@ the correct tenant backend.
 
 See [the implementation work log](docs/multi-tenant-work-log.md) for current
 status, decisions, open questions, and the exact point to resume after a break.
+Contributors and AI agents: start with [AGENTS.md](AGENTS.md).
 
 The chart lives in `charts/multi-tenant-kube-stack`. It is a fork of the
 upstream `opentelemetry-kube-stack` chart; the pristine upstream chart is kept
@@ -16,5 +17,8 @@ clean `main`:
 ```console
 hack/sync-upstream.sh <upstream-chart-version>
 ```
+
+After cloning, create the local branch first (`git branch upstream origin/upstream`)
+and push both branches after a sync (`git push origin main upstream`).
 
 Metrics and logs are routed to platform and tenant backends; tenant namespaces are described with named regex groups that drive request headers and destinations, with exporters per signal; tenant request metadata also supports metadata-driven exporters such as Kafka (topic per tenant). Container log files are read by a dedicated `logs` daemonset. Not yet tested in a cluster.

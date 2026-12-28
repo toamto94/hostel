@@ -34,6 +34,7 @@ match the selector go to the platform backend (a separate guard selector was
 offered, not decided). All commits and the `upstream` branch are local only;
 nothing is pushed to `origin`.
 
+Agent instructions and working agreements: `AGENTS.md` (repository root).
 Read this document first when resuming. Update the status, decisions, unresolved
 questions, and next action at each meaningful milestone and before a break.
 Record completed work with file paths and actual validation outcomes. Do not
@@ -49,7 +50,8 @@ temporary directory and delete it afterwards.
 1. `helm lint charts/multi-tenant-kube-stack` and
    `helm template t charts/multi-tenant-kube-stack -f <values>`; extract
    `spec.config` of each `OpenTelemetryCollector` (`t-daemon`, `t-logs`).
-2. Download `otelcol-contrib_0.167.0_darwin_<arch>.tar.gz` from
+2. Download `otelcol-contrib_0.167.0_<os>_<arch>.tar.gz` (version matching
+   `defaultCRConfig.image`) from
    `open-telemetry/opentelemetry-collector-releases`.
 3. Replace `/var/run/secrets/kubernetes.io/serviceaccount` with a directory
    containing stub `token` and `ca.crt`, and `/var/lib/otelcol` with a local
