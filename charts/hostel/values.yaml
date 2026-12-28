@@ -817,6 +817,11 @@ collectors:
     suffix: daemon
     mode: daemonset
     enabled: true
+    # -- The memory limit also sets GOMEMLIMIT (80%) and the `memory_limiter` thresholds.
+    # No CPU limit, because throttling delays exports and fills the queues.
+    resources:
+      requests: {cpu: 100m, memory: 256Mi}
+      limits: {memory: 512Mi}
     # -- A scrape config file loaded into the daemon collector's prometheus receiver.
     # Mutually exclusive with `presets.prometheus.*`, which this chart uses by default.
     scrape_configs_file: ""
@@ -864,7 +869,7 @@ collectors:
         k8s_api:
           enabled: true
     # -- Configuration options for the collector, layered on top of `defaultCRConfig.config`.
-    # @default -- OTLP receiver, `resourcedetection/env`, `resource/hostname` and `batch` processors, `debug` exporter for traces, metrics and logs, see [values.yaml](./values.yaml)
+    # @default -- OTLP receiver, `memory_limiter`, `resourcedetection/env`, `resource/hostname` and `queue_batch` processors, `debug` exporter for traces, metrics and logs, see [values.yaml](./values.yaml)
     config:
       receivers:
         otlp:
@@ -882,10 +887,15 @@ collectors:
             - key: host.name
               from_attribute: k8s.node.name
               action: insert
-        batch:
-          send_batch_size: 1000
-          timeout: 1s
-          send_batch_max_size: 1500
+        memory_limiter:
+          check_interval: 1s
+          limit_percentage: 75
+          spike_limit_percentage: 25
+        queue_batch:
+          batch:
+            min_size: 1000
+            max_size: 1500
+            flush_timeout: 1s
       exporters:
         debug: {}
 
@@ -895,27 +905,30 @@ collectors:
             receivers:
               - otlp
             processors:
+              - memory_limiter
               - resourcedetection/env
               - resource/hostname
-              - batch
+              - queue_batch
             exporters:
               - debug
           metrics:
             receivers:
               - otlp
             processors:
+              - memory_limiter
               - resourcedetection/env
               - resource/hostname
-              - batch
+              - queue_batch
             exporters:
               - debug
           logs:
             receivers:
               - otlp
             processors:
+              - memory_limiter
               - resourcedetection/env
               - resource/hostname
-              - batch
+              - queue_batch
             exporters:
               - debug
   # -- Container log files of each node. Separate from `daemon` so log volume cannot
@@ -925,6 +938,11 @@ collectors:
     suffix: logs
     mode: daemonset
     enabled: true
+    # -- The memory limit also sets GOMEMLIMIT (80%) and the `memory_limiter` thresholds.
+    # No CPU limit, because throttling delays exports and fills the queues.
+    resources:
+      requests: {cpu: 100m, memory: 256Mi}
+      limits: {memory: 512Mi}
     presets:
       platformLogs:
         enabled: true
@@ -951,10 +969,15 @@ collectors:
             - key: host.name
               from_attribute: k8s.node.name
               action: insert
-        batch:
-          send_batch_size: 1000
-          timeout: 1s
-          send_batch_max_size: 1500
+        memory_limiter:
+          check_interval: 1s
+          limit_percentage: 75
+          spike_limit_percentage: 25
+        queue_batch:
+          batch:
+            min_size: 1000
+            max_size: 1500
+            flush_timeout: 1s
       exporters:
         debug: {}
       service:
@@ -962,9 +985,10 @@ collectors:
           logs:
             receivers: []
             processors:
+              - memory_limiter
               - resourcedetection/env
               - resource/hostname
-              - batch
+              - queue_batch
             exporters:
               - debug
 

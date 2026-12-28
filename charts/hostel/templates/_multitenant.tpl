@@ -82,13 +82,13 @@ conditions: log_conditions
 
 {{/*
 Returns the processor list with `insert` placed before the first batch processor
-(or appended). Args: processors, insert.
+(`queue_batch` or the deprecated `batch`), or appended. Args: processors, insert.
 */}}
 {{- define "opentelemetry-kube-stack.insertBeforeBatch" -}}
 {{- $result := list }}
 {{- $inserted := false }}
 {{- range $processor := .processors }}
-{{- if and (not $inserted) (or (eq $processor "batch") (hasPrefix "batch/" $processor)) }}
+{{- if and (not $inserted) (regexMatch "^(queue_)?batch(/|$)" $processor) }}
 {{- $result = concat $result $.insert }}
 {{- $inserted = true }}
 {{- end }}
@@ -192,7 +192,12 @@ collector, receivers, processors, signal, path, tenantNamespaceRegex.
 {{/*
 Applies the platform and tenant paths for metrics and logs, as enabled by the
 collector presets `platformMetrics`, `tenantMetrics`, `platformLogs` and
-`tenantLogs`. Args: collector, values (root values).
+`tenantLogs`. Then, for every collector:
+- removes the `metrics` and `logs` pipelines these paths were copied from if they
+  only export to `debug`, because they would process every item once more;
+- moves `memory_limiter` to the front, before the processors that presets put
+  first, so that data is refused before any work is done on it.
+Args: collector, values (root values).
 */}}
 {{- define "opentelemetry-kube-stack.collector.applyMultiTenantConfig" -}}
 {{- $collector := .collector }}
@@ -238,7 +243,50 @@ collector presets `platformMetrics`, `tenantMetrics`, `platformLogs` and
 {{- $_ := set $collector "config" (include "opentelemetry-kube-stack.collector.applyTenantConfig" (dict "collector" $collector "signal" $signal "destinations" $values.tenantDestinations "headers" $values.tenantHeaders "metadata" $values.tenantMetadata "tenantNamespaceSelector" $values.tenantNamespaceSelector "tenantNamespaceRegex" $regex) | fromYaml) }}
 {{- end }}
 {{- end }}
+{{- $pipelines := dig "service" "pipelines" dict $collector.config }}
+{{- range $signal := $signals }}
+{{- if or (hasKey $pipelines (printf "%s/platform" $signal)) (hasKey $pipelines (printf "%s/tenant" $signal)) }}
+{{- if eq (toJson (get $pipelines $signal).exporters) `["debug"]` }}
+{{- $_ := unset $pipelines $signal }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- range $pipeline := $pipelines }}
+{{- if $pipeline }}
+{{- $limiters := list }}
+{{- $others := list }}
+{{- range $processor := $pipeline.processors }}
+{{- if regexMatch "^memory_limiter(/|$)" $processor }}
+{{- $limiters = append $limiters $processor }}
+{{- else }}
+{{- $others = append $others $processor }}
+{{- end }}
+{{- end }}
+{{- if $limiters }}
+{{- $_ := set $pipeline "processors" (concat $limiters $others) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- $collector.config | toYaml }}
+{{- end }}
+
+{{/*
+Returns GOMEMLIMIT for a collector: 80% of its memory limit in bytes. Without it, the
+operator sets 100%, so the garbage collector does not work harder before the kernel
+kills the process. Returns "" if there is no limit, its unit is unusual, or
+GOMEMLIMIT is set in the values. Args: collector, extraEnvs.
+*/}}
+{{- define "opentelemetry-kube-stack.collector.goMemLimit" -}}
+{{- $limit := dig "resources" "limits" "memory" "" .collector | toString }}
+{{- $units := dict "" 1 "k" 1000 "M" 1000000 "G" 1000000000 "Ki" 1024 "Mi" 1048576 "Gi" 1073741824 }}
+{{- $names := list }}
+{{- range $env := concat (.extraEnvs | default list) (.collector.env | default list) }}
+{{- $names = append $names $env.name }}
+{{- end }}
+{{- if and (not (has "GOMEMLIMIT" $names)) (regexMatch "^[0-9]+(\\.[0-9]+)?(k|M|G|Ki|Mi|Gi)?$" $limit) }}
+{{- $number := regexFind "^[0-9.]+" $limit }}
+{{- mulf (float64 $number) (get $units (trimPrefix $number $limit)) 0.8 | int64 }}
+{{- end }}
 {{- end }}
 
 {{/*

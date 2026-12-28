@@ -82,9 +82,34 @@ helm install hostel hostel/charts/hostel \
 More examples (one destination per environment and datacenter, Kafka topic
 per tenant) are in the comments of `values.yaml`.
 
+## Overload
+
+Each collector pod may use 512 MiB of memory (`collectors.<name>.resources`); raise
+this for busy nodes. The other settings follow from the limit:
+
+- `memory_limiter` runs first in every pipeline and refuses new data when the heap
+  reaches 50% of the limit. OTLP senders are told to retry, container logs are read
+  again later, and scraped metrics are lost for that interval.
+- `GOMEMLIMIT` is 80% of the limit, so memory is cleaned up earlier. Set it in
+  `env` to override it.
+
+By default a backend outage delays all tenants but keeps as much data as possible.
+To keep other tenants flowing instead, limit the queue of an exporter. Data that
+does not fit is dropped:
+
+```yaml
+config: {sending_queue: {sizer: bytes, queue_size: 50000000}}
+```
+
+The `metrics` and `logs` pipelines, which only print a summary with the `debug`
+exporter, are left out when a platform or tenant path replaces them. Give such a
+pipeline another exporter to keep it.
+
 ## Limitations
 
-- No `memory_limiter` or resource limits by default.
+- All tenants on a node share the memory of its collectors. If a backend is down
+  for long, its waiting data can fill that memory, and then data of all tenants is
+  refused until there is room again (see "Overload").
 - The operator webhook certificate is self-signed and expires after 365 days;
   every `helm upgrade` renews it. If cert-manager is installed, set
   `opentelemetry-operator.admissionWebhooks.certManager.enabled: true` instead.

@@ -1,5 +1,19 @@
 # Upgrade guidelines
 
+The sections with versions below come from the upstream chart.
+
+## hostel: resource limits and `queue_batch`
+
+- `collectors.daemon` and `collectors.logs` now set `resources`, which take
+  precedence over `defaultCRConfig.resources`. Set them per collector.
+- The default pipelines use `queue_batch` instead of the deprecated `batch`
+  processor. If you override a processor list of these collectors that names
+  `batch`, replace it with `queue_batch` or define `batch` yourself. Settings under
+  `config.processors.batch` move to `config.processors.queue_batch.batch`:
+  `send_batch_size` is `min_size`, `send_batch_max_size` is `max_size` and
+  `timeout` is `flush_timeout`.
+- Add `memory_limiter` to processor lists that you override.
+
 ## 0.27.4 to 0.28.0
 
 The `kubernetesAttributes` preset now extracts `container.image.tags` instead of `container.image.tag`. `container.image.tags` is a list, not a string. If your queries or dashboards read `container.image.tag`, update them.
