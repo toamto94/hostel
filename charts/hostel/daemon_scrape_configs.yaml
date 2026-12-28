@@ -51,6 +51,7 @@
       action: drop
     - action: replace
       source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+      regex: (.+)
       target_label: job
 # This job is setup to scrape the node metrics on the same host as the daemonset
 # https://github.com/open-telemetry/opentelemetry-collector-contrib/issues/29053

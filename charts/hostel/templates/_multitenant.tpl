@@ -101,6 +101,35 @@ Returns the processor list with `insert` placed before the first batch processor
 {{- end }}
 
 {{/*
+Adds a filter that drops pushed data without a namespace, i.e. data that
+`k8s_attributes` could not tie to a pod, such as the first pushes of a new pod.
+It may belong to a tenant, so it must reach neither path. It has to run directly
+after `k8s_attributes`: `resource_detection` later adds the collector's own
+namespace. Only pushed data has a client address, so scraped metrics, events and
+log files are not affected. The filter processor counts what it drops, per filter
+name. Returns `processors` with the filter. Args: config, processors, signal, path.
+*/}}
+{{- define "opentelemetry-kube-stack.collector.addUnattributedFilter" -}}
+{{- $s := include "opentelemetry-kube-stack.multiTenantSignal" .signal | fromYaml }}
+{{- $filter := printf "filter/%s-unattributed-%s" .path .signal }}
+{{- $condition := "resource.attributes[\"k8s.namespace.name\"] == nil and otelcol.client.addr != nil and otelcol.client.addr != \"\"" }}
+{{- $_ := set .config "processors" (mustMergeOverwrite (.config.processors | default dict) (dict $filter (dict "error_mode" "ignore" $s.conditions (list (dict "conditions" (list $condition)))))) }}
+{{- $result := list }}
+{{- $inserted := false }}
+{{- range $processor := .processors }}
+{{- $result = append $result $processor }}
+{{- if and (not $inserted) (regexMatch "^k8s_?attributes(/|$)" $processor) }}
+{{- $result = append $result $filter }}
+{{- $inserted = true }}
+{{- end }}
+{{- end }}
+{{- if not $inserted }}
+{{- $result = prepend $result $filter }}
+{{- end }}
+{{- $result | toYaml }}
+{{- end }}
+
+{{/*
 Applies the platform and tenant paths for metrics and logs, as enabled by the
 collector presets `platformMetrics`, `tenantMetrics`, `platformLogs` and
 `tenantLogs`. Args: collector, values (root values).
@@ -154,7 +183,7 @@ collector presets `platformMetrics`, `tenantMetrics`, `platformLogs` and
 
 {{/*
 Adds a `<signal>/platform` pipeline that reuses the signal pipeline's receivers and
-processors, drops data from tenant namespaces, and exports to the platform exporters.
+processors, drops data from tenant namespaces and unattributed pushed data, and exports to the platform exporters.
 */}}
 {{- define "opentelemetry-kube-stack.collector.applyPlatformConfig" -}}
 {{- $config := .collector.config }}
@@ -176,6 +205,7 @@ processors, drops data from tenant namespaces, and exports to the platform expor
 {{- $filter := printf "filter/platform-%s" $signal }}
 {{- $_ := set $config "processors" (mustMergeOverwrite ($config.processors | default dict) (dict $filter (dict "error_mode" "ignore" $s.conditions (list (dict "conditions" (list $condition)))))) }}
 {{- $processors := include "opentelemetry-kube-stack.insertBeforeBatch" (dict "processors" ($base.processors | default list) "insert" (list $filter)) | fromYamlArray }}
+{{- $processors = include "opentelemetry-kube-stack.collector.addUnattributedFilter" (dict "config" $config "processors" $processors "signal" $signal "path" "platform") | fromYamlArray }}
 {{- $_ := set $config.service.pipelines (printf "%s/platform" $signal) (dict "receivers" (deepCopy $base.receivers) "processors" $processors "exporters" $exporterNames) }}
 {{- $config | toYaml }}
 {{- end }}
@@ -390,6 +420,7 @@ Inbound `mt.*` attributes are discarded and the attributes are removed before ex
 
 {{- /* Entry pipeline. */}}
 {{- $entryProcessors := include "opentelemetry-kube-stack.insertBeforeBatch" (dict "processors" ($base.processors | default list) "insert" (list $transform $filter)) | fromYamlArray }}
+{{- $entryProcessors = include "opentelemetry-kube-stack.collector.addUnattributedFilter" (dict "config" $config "processors" $entryProcessors "signal" $signal "path" "tenant") | fromYamlArray }}
 {{- $_ := set $pipelines (printf "%s/tenant" $signal) (dict "receivers" (deepCopy $base.receivers) "processors" $entryProcessors "exporters" (list $routing)) }}
 {{- $config | toYaml }}
 {{- end }}

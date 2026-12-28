@@ -75,6 +75,16 @@ processors:
     metric_conditions:
     - conditions:
       - IsMatch(resource.attributes["k8s.namespace.name"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$") or IsMatch(datapoint.attributes["namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")
+  filter/platform-unattributed-logs:
+    error_mode: ignore
+    log_conditions:
+    - conditions:
+      - resource.attributes["k8s.namespace.name"] == nil and otelcol.client.addr != nil and otelcol.client.addr != ""
+  filter/platform-unattributed-metrics:
+    error_mode: ignore
+    metric_conditions:
+    - conditions:
+      - resource.attributes["k8s.namespace.name"] == nil and otelcol.client.addr != nil and otelcol.client.addr != ""
   filter/tenant-logs:
     error_mode: ignore
     log_conditions:
@@ -85,6 +95,16 @@ processors:
     metric_conditions:
     - conditions:
       - datapoint.attributes["mt.ns"] == nil
+  filter/tenant-unattributed-logs:
+    error_mode: ignore
+    log_conditions:
+    - conditions:
+      - resource.attributes["k8s.namespace.name"] == nil and otelcol.client.addr != nil and otelcol.client.addr != ""
+  filter/tenant-unattributed-metrics:
+    error_mode: ignore
+    metric_conditions:
+    - conditions:
+      - resource.attributes["k8s.namespace.name"] == nil and otelcol.client.addr != nil and otelcol.client.addr != ""
   k8s_attributes:
     extract:
       labels:
@@ -374,6 +394,7 @@ receivers:
           source_labels:
           - __meta_kubernetes_pod_phase
         - action: replace
+          regex: (.+)
           source_labels:
           - __meta_kubernetes_pod_label_app_kubernetes_io_name
           target_label: job
@@ -400,6 +421,7 @@ service:
       - otlp_http/platform-logs-central
       processors:
       - k8s_attributes
+      - filter/platform-unattributed-logs
       - resource_detection/env
       - resource/hostname
       - filter/platform-logs
@@ -412,6 +434,7 @@ service:
       - routing/tenant-logs
       processors:
       - k8s_attributes
+      - filter/tenant-unattributed-logs
       - resource_detection/env
       - resource/hostname
       - transform/tenant-logs
@@ -455,6 +478,7 @@ service:
       - otlp_http/platform-metrics-central
       processors:
       - k8s_attributes
+      - filter/platform-unattributed-metrics
       - resource_detection/env
       - resource/hostname
       - filter/platform-metrics
@@ -471,6 +495,7 @@ service:
       - routing/tenant-metrics
       processors:
       - k8s_attributes
+      - filter/tenant-unattributed-metrics
       - resource_detection/env
       - resource/hostname
       - transform/tenant-metrics

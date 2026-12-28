@@ -23,9 +23,6 @@ spec:
     metadata:
       labels:
         app: probe
-        # Needed: without it the chart's pod scrape job blanks the `job` label
-        # and the collector drops all scraped metrics (see README, known failures).
-        app.kubernetes.io/name: probe
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/port: "8080"
@@ -74,9 +71,6 @@ spec:
     metadata:
       labels:
         app: probe
-        # Needed: without it the chart's pod scrape job blanks the `job` label
-        # and the collector drops all scraped metrics (see README, known failures).
-        app.kubernetes.io/name: probe
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/port: "8080"
@@ -125,9 +119,6 @@ spec:
     metadata:
       labels:
         app: probe
-        # Needed: without it the chart's pod scrape job blanks the `job` label
-        # and the collector drops all scraped metrics (see README, known failures).
-        app.kubernetes.io/name: probe
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/port: "8080"
@@ -176,9 +167,6 @@ spec:
     metadata:
       labels:
         app: probe
-        # Needed: without it the chart's pod scrape job blanks the `job` label
-        # and the collector drops all scraped metrics (see README, known failures).
-        app.kubernetes.io/name: probe
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/port: "8080"
@@ -227,9 +215,6 @@ spec:
     metadata:
       labels:
         app: probe
-        # Needed: without it the chart's pod scrape job blanks the `job` label
-        # and the collector drops all scraped metrics (see README, known failures).
-        app.kubernetes.io/name: probe
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/port: "8080"
@@ -278,9 +263,6 @@ spec:
     metadata:
       labels:
         app: probe
-        # Needed: without it the chart's pod scrape job blanks the `job` label
-        # and the collector drops all scraped metrics (see README, known failures).
-        app.kubernetes.io/name: probe
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/port: "8080"
