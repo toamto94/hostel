@@ -1,3 +1,7 @@
+{{- /*
+Modified for hostel; based on the opentelemetry-kube-stack chart from
+https://github.com/open-telemetry/opentelemetry-helm-charts (see NOTICE).
+*/ -}}
 {{ range $_, $collector := $.Values.collectors -}}
 {{- if $collector.enabled -}}
 {{- $collector = (include "opentelemetry-kube-stack.mergeCollector" (dict "root" $ "collector" $collector) | fromYaml) }}
