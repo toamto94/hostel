@@ -435,6 +435,11 @@ def test_own_pipeline_with_its_own_receiver_is_allowed(tmp_path):
     assert own.items() <= config["service"]["pipelines"]["logs/audit"].items()
 
 
+def test_collector_without_pipelines_renders(tmp_path):
+    bare = {"enabled": True, "suffix": "bare", "config": {"receivers": {"otlp": {"protocols": {"http": {}}}}}}
+    assert "t-bare" in collectors(helm_template(VALUES, values={"collectors": {"bare": bare}}, tmp_path=tmp_path))
+
+
 def test_defaults_of_the_previous_version_are_accepted(tmp_path):
     """`helm upgrade --reuse-values` passes them on."""
     old = {"platformExporters": {"metrics": [], "logs": []}, "tenantNamespaceSelector": {"nearMiss": {"action": "warn"}}}

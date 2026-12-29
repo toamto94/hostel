@@ -269,7 +269,7 @@ Such a pipeline would send data of all tenants to one place. `debug` exporters o
 write to the collector's log. Args: collector, own (pipeline names from the values).
 */}}
 {{- define "opentelemetry-kube-stack.collector.rejectBypass" -}}
-{{- $pipelines := .collector.config.service.pipelines }}
+{{- $pipelines := dig "service" "pipelines" dict .collector.config }}
 {{- range $signal := list "metrics" "logs" }}
 {{- $routed := list }}
 {{- range $path := list "platform" "tenant" "scraped" }}
