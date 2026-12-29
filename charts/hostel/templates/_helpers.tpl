@@ -1,3 +1,7 @@
+{{- /*
+Modified for hostel; based on the opentelemetry-kube-stack chart from
+https://github.com/open-telemetry/opentelemetry-helm-charts (see NOTICE).
+*/ -}}
 {{/*
 Expand the name of the chart.
 */}}

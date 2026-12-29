@@ -23,3 +23,8 @@ After cloning, create the local branch first (`git branch upstream origin/upstre
 and push both branches after a sync (`git push origin main upstream`).
 
 Metrics and logs are routed to platform and tenant backends; tenant namespaces are described with named regex groups that drive request headers and destinations, with exporters per signal; tenant request metadata also supports metadata-driven exporters such as Kafka (topic per tenant). Container log files are read by a dedicated `logs` daemonset.
+
+## License
+
+[Apache-2.0](LICENSE), like the upstream chart. [NOTICE](NOTICE) lists the
+upstream projects hostel is based on and the components it bundles.
