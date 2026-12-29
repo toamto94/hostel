@@ -14,11 +14,11 @@ connectors:
     - logs/tenant-unmatched
     error_mode: ignore
     table:
-    - condition: (log.attributes["mt.g.dc"] == "dc1") and (log.attributes["mt.g.env"] == "dev" or log.attributes["mt.g.env"] == "qa")
+    - condition: (log.attributes["hostel.dc"] == "dc1") and (log.attributes["hostel.env"] == "dev" or log.attributes["hostel.env"] == "qa")
       context: log
       pipelines:
       - logs/tenant-dev-dc1
-    - condition: (log.attributes["mt.g.dc"] == "dc1") and (log.attributes["mt.g.env"] == "prod")
+    - condition: (log.attributes["hostel.dc"] == "dc1") and (log.attributes["hostel.env"] == "prod")
       context: log
       pipelines:
       - logs/tenant-unmatched
@@ -27,11 +27,11 @@ connectors:
     - metrics/tenant-unmatched
     error_mode: ignore
     table:
-    - condition: (datapoint.attributes["mt.g.dc"] == "dc1") and (datapoint.attributes["mt.g.env"] == "dev" or datapoint.attributes["mt.g.env"] == "qa")
+    - condition: (datapoint.attributes["hostel.dc"] == "dc1") and (datapoint.attributes["hostel.env"] == "dev" or datapoint.attributes["hostel.env"] == "qa")
       context: datapoint
       pipelines:
       - metrics/tenant-dev-dc1
-    - condition: (datapoint.attributes["mt.g.dc"] == "dc1") and (datapoint.attributes["mt.g.env"] == "prod")
+    - condition: (datapoint.attributes["hostel.dc"] == "dc1") and (datapoint.attributes["hostel.env"] == "prod")
       context: datapoint
       pipelines:
       - metrics/tenant-prod-dc1
@@ -141,12 +141,12 @@ processors:
     error_mode: ignore
     log_conditions:
     - conditions:
-      - log.attributes["mt.ns"] == nil
+      - log.attributes["hostel.namespace"] == nil
   filter/tenant-metrics:
     error_mode: ignore
     metric_conditions:
     - conditions:
-      - datapoint.attributes["mt.ns"] == nil
+      - datapoint.attributes["hostel.namespace"] == nil
   filter/tenant-unattributed-logs:
     error_mode: propagate
     log_conditions:
@@ -233,14 +233,14 @@ processors:
     spike_limit_percentage: 25
   partitioning/tenant-logs:
     keys:
-      tenant_header_0: Concat([log.attributes["mt.g.env"], "/", log.attributes["mt.g.dc"]], "")
-      tenant_header_1: log.attributes["mt.tenant"]
-      tenant_queue: Substring(MD5(log.attributes["mt.tenant"]), 0, 1)
+      tenant_header_0: Concat([log.attributes["hostel.env"], "/", log.attributes["hostel.dc"]], "")
+      tenant_header_1: log.attributes["hostel.tenant"]
+      tenant_queue: Substring(MD5(log.attributes["hostel.tenant"]), 0, 1)
   partitioning/tenant-metrics:
     keys:
-      tenant_header_0: Concat([datapoint.attributes["mt.g.env"], "/", datapoint.attributes["mt.g.dc"]], "")
-      tenant_header_1: datapoint.attributes["mt.tenant"]
-      tenant_queue: Substring(MD5(datapoint.attributes["mt.tenant"]), 0, 1)
+      tenant_header_0: Concat([datapoint.attributes["hostel.env"], "/", datapoint.attributes["hostel.dc"]], "")
+      tenant_header_1: datapoint.attributes["hostel.tenant"]
+      tenant_queue: Substring(MD5(datapoint.attributes["hostel.tenant"]), 0, 1)
   queue_batch:
     batch:
       flush_timeout: 1s
@@ -342,34 +342,34 @@ processors:
     log_statements:
     - context: log
       statements:
-      - delete_matching_keys(log.attributes, "^mt\\.")
+      - delete_matching_keys(log.attributes, "^hostel\\.")
   transform/tenant-cleanup-metrics:
     error_mode: ignore
     metric_statements:
     - context: datapoint
       statements:
-      - delete_matching_keys(datapoint.attributes, "^mt\\.")
+      - delete_matching_keys(datapoint.attributes, "^hostel\\.")
   transform/tenant-logs:
     error_mode: ignore
     log_statements:
     - context: log
       statements:
-      - delete_matching_keys(log.attributes, "^mt\\.")
-      - set(log.attributes["mt.ns"], resource.attributes["k8s.namespace.name"]) where IsMatch(resource.attributes["k8s.namespace.name"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")
-      - set(log.attributes["mt.tenant"], ExtractPatterns(log.attributes["mt.ns"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["tenant"]) where log.attributes["mt.ns"] != nil
-      - set(log.attributes["mt.g.dc"], ExtractPatterns(log.attributes["mt.ns"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["dc"]) where log.attributes["mt.ns"] != nil
-      - set(log.attributes["mt.g.env"], ExtractPatterns(log.attributes["mt.ns"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["env"]) where log.attributes["mt.ns"] != nil
+      - delete_matching_keys(log.attributes, "^hostel\\.")
+      - set(log.attributes["hostel.namespace"], resource.attributes["k8s.namespace.name"]) where IsMatch(resource.attributes["k8s.namespace.name"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")
+      - set(log.attributes["hostel.tenant"], ExtractPatterns(log.attributes["hostel.namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["tenant"]) where log.attributes["hostel.namespace"] != nil
+      - set(log.attributes["hostel.dc"], ExtractPatterns(log.attributes["hostel.namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["dc"]) where log.attributes["hostel.namespace"] != nil
+      - set(log.attributes["hostel.env"], ExtractPatterns(log.attributes["hostel.namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["env"]) where log.attributes["hostel.namespace"] != nil
   transform/tenant-metrics:
     error_mode: ignore
     metric_statements:
     - context: datapoint
       statements:
-      - delete_matching_keys(datapoint.attributes, "^mt\\.")
-      - set(datapoint.attributes["mt.ns"], datapoint.attributes["namespace"]) where IsMatch(datapoint.attributes["namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$") and not (otelcol.client.addr != nil and otelcol.client.addr != "")
-      - set(datapoint.attributes["mt.ns"], resource.attributes["k8s.namespace.name"]) where IsMatch(resource.attributes["k8s.namespace.name"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")
-      - set(datapoint.attributes["mt.tenant"], ExtractPatterns(datapoint.attributes["mt.ns"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["tenant"]) where datapoint.attributes["mt.ns"] != nil
-      - set(datapoint.attributes["mt.g.dc"], ExtractPatterns(datapoint.attributes["mt.ns"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["dc"]) where datapoint.attributes["mt.ns"] != nil
-      - set(datapoint.attributes["mt.g.env"], ExtractPatterns(datapoint.attributes["mt.ns"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["env"]) where datapoint.attributes["mt.ns"] != nil
+      - delete_matching_keys(datapoint.attributes, "^hostel\\.")
+      - set(datapoint.attributes["hostel.namespace"], datapoint.attributes["namespace"]) where IsMatch(datapoint.attributes["namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$") and not (otelcol.client.addr != nil and otelcol.client.addr != "")
+      - set(datapoint.attributes["hostel.namespace"], resource.attributes["k8s.namespace.name"]) where IsMatch(resource.attributes["k8s.namespace.name"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")
+      - set(datapoint.attributes["hostel.tenant"], ExtractPatterns(datapoint.attributes["hostel.namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["tenant"]) where datapoint.attributes["hostel.namespace"] != nil
+      - set(datapoint.attributes["hostel.dc"], ExtractPatterns(datapoint.attributes["hostel.namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["dc"]) where datapoint.attributes["hostel.namespace"] != nil
+      - set(datapoint.attributes["hostel.env"], ExtractPatterns(datapoint.attributes["hostel.namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["env"]) where datapoint.attributes["hostel.namespace"] != nil
 receivers:
   k8s_objects:
     k8s_leader_elector: k8s_leader_elector/k8s_objects
@@ -611,11 +611,11 @@ service:
       - transform/pushed-namespace-logs
       - filter/platform-unattributed-logs
       - k8s_attributes
+      - filter/platform-logs
       - resource_detection/env
       - transform/objects-node
       - transform/pushed-node-logs
       - resource/hostname
-      - filter/platform-logs
       - queue_batch
       receivers:
       - otlp
@@ -630,12 +630,12 @@ service:
       - transform/pushed-namespace-logs
       - filter/tenant-unattributed-logs
       - k8s_attributes
+      - transform/tenant-logs
+      - filter/tenant-logs
       - resource_detection/env
       - transform/objects-node
       - transform/pushed-node-logs
       - resource/hostname
-      - transform/tenant-logs
-      - filter/tenant-logs
       - queue_batch
       receivers:
       - otlp
@@ -671,10 +671,10 @@ service:
       - transform/pushed-namespace-metrics
       - filter/platform-unattributed-metrics
       - k8s_attributes
+      - filter/platform-metrics
       - resource_detection/env
       - transform/pushed-node-metrics
       - resource/hostname
-      - filter/platform-metrics
       - queue_batch
       receivers:
       - otlp
@@ -694,11 +694,11 @@ service:
       - transform/pushed-namespace-metrics
       - filter/tenant-unattributed-metrics
       - k8s_attributes
+      - transform/tenant-metrics
+      - filter/tenant-metrics
       - resource_detection/env
       - transform/pushed-node-metrics
       - resource/hostname
-      - transform/tenant-metrics
-      - filter/tenant-metrics
       - queue_batch
       receivers:
       - otlp

@@ -8,9 +8,10 @@ tenantNamespaceSelector:
 tenantHeaders:
   X-Scope-OrgID: "{tenant}"
   X-Env-Dc: "{env}/{dc}"
-platformExporters:
-  metrics: [{name: central, type: otlp_http, endpoint: "http://capture.invalid/platform"}]
-  logs: [{name: central, type: otlp_http, endpoint: "http://capture.invalid/platform"}]
+platformDestination:
+  exporters:
+    metrics: [{name: central, type: otlp_http, endpoint: "http://capture.invalid/platform"}]
+    logs: [{name: central, type: otlp_http, endpoint: "http://capture.invalid/platform"}]
 tenantDestinations:
   - name: dev-dc1
     match: {env: [dev, qa], dc: dc1}

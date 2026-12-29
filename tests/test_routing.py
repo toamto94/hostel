@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 import yaml
 
-from conftest import VALUES, collectors, helm_template
+from conftest import VALUES, collectors, helm_template, readme_examples
 
 SERVICE_ACCOUNT = "/var/run/secrets/kubernetes.io/serviceaccount"
 # As in a pod: the collector's own identity, which `resource_detection` reads.
@@ -259,8 +259,8 @@ def check_delivery(collector, backend, expected, repeated=False):
     # Exactly once each: a leak or a duplicate shows up as an extra entry.
     assert actual == sorted((name, route) for name, route in expected.items() if route)
     for name, route, keys in backend.received:
-        # Forged `mt.*` attributes are passed on to the platform backend (see docs/design.md).
-        assert route == PLATFORM or not [k for k in keys if k.startswith("mt.")], f"{name} exports internal attributes"
+        # Forged `hostel.*` attributes are passed on to the platform backend (see docs/design.md).
+        assert route == PLATFORM or not [k for k in keys if k.startswith("hostel.")], f"{name} exports internal attributes"
 
 
 def post(port, signal, body, source="127.0.0.1"):
@@ -282,6 +282,17 @@ def test_full_config_is_valid(rendered, otelcol, tmp_path, name):
     path.write_text(yaml.safe_dump(local_config(rendered[name]["config"], tmp_path)))
     result = subprocess.run([otelcol, "validate", f"--config=file:{path}"], capture_output=True, text=True, env=ENV)
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("name", ["t-daemon", "t-logs"])
+def test_readme_processors_example_is_valid(otelcol, tmp_path, name):
+    quick_start, example = readme_examples()
+    example["tenantNamespaceSelector"] = quick_start["tenantNamespaceSelector"]
+    specs = collectors(helm_template(values=example, tmp_path=tmp_path))
+    signal, step = ("logs", "transform/tenant-schema") if name == "t-logs" else ("metrics", "filter/allowlist")
+    pipelines = specs[name]["config"]["service"]["pipelines"]
+    assert [p for p, v in pipelines.items() if p.startswith(f"{signal}/tenant-dev") and step in v["processors"]]
+    test_full_config_is_valid(specs, otelcol, tmp_path, name)
 
 
 def test_sender_is_told_to_retry_when_memory_is_short(rendered, otelcol, backend, tmp_path):
@@ -355,8 +366,8 @@ def test_otlp_metrics_reach_only_their_tenant(start_daemon, backend):
         "same-destination-other-tenant": ("id003-shop-dev-dc1", {}, tenant("dev-dc1", "id003", "dev/dc1")),
         "prod": (PROD, {}, tenant("prod-dc1", "id002", "prod/dc1")),
         "resource-beats-label": (PROD, {"namespace": DEV}, tenant("prod-dc1", "id002", "prod/dc1")),
-        "forged-internal-attributes": (PROD, {"mt.ns": DEV, "mt.tenant": "id001", "mt.g.env": "dev"}, tenant("prod-dc1", "id002", "prod/dc1")),
-        "platform-forges-tenant": ("kube-system", {"mt.ns": DEV, "mt.tenant": "id001"}, PLATFORM),
+        "forged-internal-attributes": (PROD, {"hostel.namespace": DEV, "hostel.tenant": "id001", "hostel.env": "dev"}, tenant("prod-dc1", "id002", "prod/dc1")),
+        "platform-forges-tenant": ("kube-system", {"hostel.namespace": DEV, "hostel.tenant": "id001"}, PLATFORM),
         # The label is only trusted on scraped metrics.
         "platform-forges-label": ("kube-system", {"namespace": DEV}, DROPPED),
         "no-destination": ("id004-shop-dev-dc2", {}, DROPPED),
@@ -401,7 +412,7 @@ def test_pushed_claims_do_not_change_the_tenant(start_daemon, backend, signal):
         "pod-name-and-node": (attacker, {**victim_pod, "k8s.node.name": "node"}, own),
         "key-sent-twice": (attacker, [("k8s.namespace.name", DEV), ("k8s.namespace.name", DEV)], own),
         "claims-platform": (attacker, {"k8s.namespace.name": "kube-system"}, own),
-        "internal-attributes": (attacker, {"mt.ns": DEV, "mt.claimed": "kube-system"}, own),
+        "internal-attributes": (attacker, {"hostel.namespace": DEV, "mt.claimed": "kube-system"}, own),
         "own-identity": (victim, {**victim_pod, "k8s.pod.uid": f"uid-{victim}"}, tenant("dev-dc1", "id001", "dev/dc1")),
         "platform-claims-tenant": (platform, {"k8s.namespace.name": DEV}, PLATFORM),
         # `resource.opentelemetry.io/` annotations become resource attributes.
@@ -612,7 +623,7 @@ LOG_CASES = {
 
 
 def test_otlp_logs_reach_only_their_tenant(start_daemon, backend):
-    forged = {"mt.ns": PROD, "mt.tenant": "id999", "mt.g.env": "prod"}
+    forged = {"hostel.namespace": PROD, "hostel.tenant": "id999", "hostel.env": "prod"}
     ips = pods_by_namespace(LOG_CASES)
     daemon = start_daemon([pod(namespace, ip) for namespace, ip in ips.items()])
     for namespace, ip in ips.items():
@@ -775,14 +786,25 @@ def near_misses(collector):
     return {(name.rsplit(".", 1)[-1], labels.removeprefix("namespace=")) for name, labels in found}
 
 
-@pytest.fixture(params=["warn", "drop"])
+def near_miss_values(drop):
+    """`drop` is the filter that UPGRADING.md gives as replacement of `action: drop`."""
+    values = {"tenantNamespaceSelector": {"nearMiss": {"pattern": "id-?[0-9].*"}}}
+    if drop:
+        resource, label = (f'IsMatch({a}, "^id-?[0-9]")' for a in ('resource.attributes["k8s.namespace.name"]', 'datapoint.attributes["namespace"]'))
+        step = {"log_conditions": [{"conditions": [resource]}], "metric_conditions": [{"conditions": [f"{resource} or {label}"]}]}
+        values["platformDestination"] = {"processors": {"metrics": ["filter/misspelled"], "logs": ["filter/misspelled"]}}
+        values["defaultCRConfig"] = {"config": {"processors": {"filter/misspelled": step}}}
+    return values
+
+
+@pytest.fixture(params=["report", "drop"])
 def near_miss(request, tmp_path):
     """The config with a near-miss pattern, and the route of data from such namespaces."""
-    overlay = {"tenantNamespaceSelector": {"nearMiss": {"pattern": "id-?[0-9].*", "action": request.param}}}
+    overlay = near_miss_values(drop=request.param == "drop")
     directory = tmp_path / "near-miss"
     directory.mkdir()
     specs = collectors(helm_template(VALUES, values=overlay, tmp_path=directory))
-    return specs, PLATFORM if request.param == "warn" else DROPPED
+    return specs, PLATFORM if request.param == "report" else DROPPED
 
 
 @pytest.mark.parametrize("name", ["t-daemon", "t-logs"])
@@ -834,12 +856,12 @@ def test_near_miss_namespace_label_of_scraped_metrics(near_miss, otelcol, backen
 
 
 def test_dropped_near_misses_are_counted(start_daemon, backend, tmp_path):
-    overlay = {"tenantNamespaceSelector": {"nearMiss": {"pattern": "id-?[0-9].*", "action": "drop"}}}
+    overlay = near_miss_values(drop=True)
     daemon = start_daemon([pod(NEAR_MISS, "127.0.1.1")], collectors(helm_template(VALUES, values=overlay, tmp_path=tmp_path)))
     for signal in ("logs", "metrics"):
         push(daemon, signal, "near-miss", "127.0.1.1")
     patterns = [
-        rf'^otelcol_processor_filter_{counter}_filtered\S*{{[^}}]*filter="filter/near-miss-{signal}"[^}}]*}} 1$'
+        rf'^otelcol_processor_filter_{counter}_filtered\S*{{[^}}]*filter="filter/misspelled"[^}}]*}} 1$'
         for signal, counter in (("logs", "logs"), ("metrics", "datapoints"))
     ] + [r'^otelcol_exporter_sent_metric_points\S*{[^}]*exporter="debug/near-miss"[^}]*} [12]$']
 
@@ -850,3 +872,66 @@ def test_dropped_near_misses_are_counted(start_daemon, backend, tmp_path):
 
     daemon.wait(counted)
     check_delivery(daemon, backend, {"near-miss": DROPPED})
+
+
+STEPS = {"defaultCRConfig": {"config": {"processors": {
+    "transform/schema": {"error_mode": "propagate", "log_statements": [{"context": "log", "statements": [
+        'set(log.body, Concat([log.attributes["hostel.tenant"], log.attributes["hostel.namespace"], log.attributes["hostel.env"], log.body], " "))']}],
+        "metric_statements": [{"context": "datapoint", "statements": [
+        'set(datapoint.attributes["marker"], Concat([datapoint.attributes["hostel.tenant"], datapoint.attributes["hostel.namespace"], datapoint.attributes["hostel.env"], datapoint.attributes["marker"]], " "))']}]},
+    # Tries to pass the data off as that of another tenant.
+    "transform/forge": {"error_mode": "propagate", **{f"{signal}_statements": [{"context": context, "statements": [
+        f'set({context}.attributes["hostel.tenant"], "id999")', 'set(resource.attributes["k8s.namespace.name"], "kube-system")']}]
+        for signal, context in (("log", "log"), ("metric", "datapoint"))}},
+    "filter/unwanted": {"error_mode": "propagate", "log_conditions": [{"conditions": ['log.body == "unwanted"']}],
+                        "metric_conditions": [{"conditions": ['datapoint.attributes["marker"] == "unwanted"']}]},
+}}}}
+
+
+@pytest.mark.parametrize("signal", ["metrics", "logs"])
+def test_processors_of_a_destination(start_daemon, backend, tmp_path, signal):
+    """They see the tenant, apply to their destination only, and cannot change where data goes."""
+    def destination(env, *steps):
+        exporter = {"name": "x", "type": "otlp_http", "endpoint": f"http://capture.invalid/{env}"}
+        return {"name": env, "match": {"env": env}, "processors": {signal: list(steps)}, "exporters": {signal: [exporter]}}
+
+    overlay = {**STEPS, "platformDestination": {"processors": {signal: ["filter/unwanted"]}},
+               "tenantDestinations": [destination("dev", "filter/unwanted", "transform/schema", "transform/forge"), destination("prod")]}
+    ips = pods_by_namespace([DEV, PROD, "kube-system"])
+    daemon = start_daemon([pod(namespace, ip) for namespace, ip in ips.items()], collectors(helm_template(VALUES, values=overlay, tmp_path=tmp_path)))
+    for ip in ips.values():
+        push(daemon, signal, "unwanted", ip)
+    for namespace, ip in ips.items():
+        push(daemon, signal, f"from-{namespace}", ip)
+    check_delivery(daemon, backend, {
+        f"id001 {DEV} dev from-{DEV}": tenant("dev", "id001", "dev/dc1"),
+        f"from-{PROD}": tenant("prod", "id002", "prod/dc1"),
+        "unwanted": tenant("prod", "id002", "prod/dc1"),
+        "from-kube-system": PLATFORM,
+    })
+
+
+@pytest.mark.parametrize("last", [["queue_batch"], []])
+@pytest.mark.parametrize("signal", ["metrics", "logs"])
+def test_own_processors_cannot_hide_the_tenant(start_daemon, backend, tmp_path, signal, last):
+    """Tenant data must not reach the platform backend because a processor renames the namespace."""
+    rename = ['set(resource.attributes["ns"], resource.attributes["k8s.namespace.name"])', 'delete_key(resource.attributes, "k8s.namespace.name")']
+    step = {f"{kind}_statements": [{"context": "resource", "statements": rename}] for kind in ("log", "metric")}
+    overlay = {"collectors": {"daemon": {"config": {
+        "processors": {"transform/rename": step},
+        "service": {"pipelines": {signal: {"processors": ["memory_limiter", "resourcedetection/env", "transform/rename", *last]}}},
+    }}}}
+    ips = pods_by_namespace([DEV, "kube-system"])
+    daemon = start_daemon([pod(namespace, ip) for namespace, ip in ips.items()], collectors(helm_template(VALUES, values=overlay, tmp_path=tmp_path)))
+    for namespace, ip in ips.items():
+        push(daemon, signal, namespace, ip)
+    check_delivery(daemon, backend, {DEV: tenant("dev-dc1", "id001", "dev/dc1"), "kube-system": PLATFORM})
+    assert "k8s.namespace.name" not in backend.resources[DEV]  # the processor did run
+
+
+def test_platform_processors_cannot_hide_misspelled_names(start_daemon, backend, tmp_path):
+    overlay = {**near_miss_values(drop=False), **STEPS, "platformDestination": {"processors": {"logs": ["transform/forge"]}}}
+    daemon = start_daemon([pod(NEAR_MISS, "127.0.1.1")], collectors(helm_template(VALUES, values=overlay, tmp_path=tmp_path)))
+    push(daemon, "logs", "near-miss", "127.0.1.1")
+    check_delivery(daemon, backend, {"near-miss": PLATFORM})
+    assert near_misses(daemon) == {("logs", NEAR_MISS)}

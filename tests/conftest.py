@@ -52,3 +52,9 @@ def otelcol():
     version = subprocess.run([binary, "--version"], capture_output=True, text=True, check=True).stdout
     assert re.search(rf"\b{re.escape(str(tag))}\b", version), f"chart uses {tag}, binary is {version}"
     return binary
+
+
+def readme_examples():
+    """The complete values in the chart README: the quick start, then own processors."""
+    readme = (CHART / "README.md.gotmpl").read_text()
+    return [yaml.safe_load(b) for b in re.findall(r"```yaml\n(.*?)```", readme, re.S) if "tenantDestinations" in b]

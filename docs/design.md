@@ -7,11 +7,11 @@ file per change, with decisions, test results and what is still open.
 
 Metrics and logs are complete end to end: Prometheus-native metric sources, container
 log files (dedicated `logs` daemonset), OTLP and Kubernetes events (`daemon`). Platform
-data goes to `platformExporters.<signal>`. Tenant data follows a generic model: named
+data goes to `platformDestination.exporters.<signal>`. Tenant data follows a generic model: named
 regex groups as variables, `tenantHeaders` templates, `tenantMetadata` for
 metadata-driven exporters (e.g. Kafka topic per tenant), `tenantDestinations` with
-exporters per signal and `tenantHeaders: false` per exporter. Data waits on disk while an
-OTLP backend is down, in separate queues for the tenants of a destination.
+exporters and own `processors` per signal, and `tenantHeaders: false` per exporter. Data
+waits on disk while an OTLP or Kafka backend is down, in separate queues for the tenants of a destination.
 
 Validated with the real 0.167.0 contrib Collector (see "Local validation recipe") and in
 a kind cluster (`tests/kind`). Published versions:
@@ -157,7 +157,7 @@ would silently drop it), and it would not exclude tenant data.
 
 Implemented:
 
-- `platformExporters` (top level list; empty disables): each entry has `name`
+- `platformExporters` (now `platformDestination.exporters`; empty disables): each entry has `name`
   and `type` (required), optional `endpoint`, and `config` for extra exporter
   settings (TLS, headers, queue). Each entry renders as exporter
   `<type>/platform-<name>`; all are attached to the single `metrics/platform`
@@ -169,7 +169,7 @@ Implemented:
   `collectors.daemon`.
 - When enabled and `platformExporters` is non-empty, the chart adds a `metrics/platform`
   pipeline. It reuses the `metrics` pipeline's receivers and processors, inserts
-  `filter/platform` before `batch` (after `k8s_attributes`), and exports to
+  `filter/platform` after `k8s_attributes`, and exports to
   `<type>/platform`. `resource/global` is appended as on all pipelines.
 - `filter/platform` drops data points where either resource
   `k8s.namespace.name` or data point attribute `namespace` (Prometheus/cAdvisor
@@ -209,7 +209,7 @@ component support still need to be verified.
 
 | Decision | What must be established |
 | --- | --- |
-| Namespace selector | Applied to platform and tenant metrics and logs. Duplicate group names fail the render. Near-miss names: `tenantNamespaceSelector.nearMiss` (warn or drop) |
+| Namespace selector | Applied to platform and tenant metrics and logs. Duplicate group names fail the render. Near-miss names: `tenantNamespaceSelector.nearMiss` (report only) |
 | Tenant identity | Namespace ownership model; authoritative mapping; protected metadata; handling of spoofed identity in application telemetry |
 | Destinations | Decided for metrics and logs: tenant headers, endpoints per `tenantDestinations` with per-signal exporters. Platform path not routable by dimensions yet |
 | Unknown identity | Policy for absent, invalid, deleted, or unmapped tenant metadata; no accidental fallback into another tenant |
@@ -367,7 +367,8 @@ during a restart are not lost).
 Values (decided: per-signal lists in the existing entries; breaking, nothing
 released):
 
-- `platformExporters: {metrics: [...], logs: [...]}`.
+- `platformDestination.exporters: {metrics: [...], logs: [...]}` (`platformExporters` until
+  0.2.0).
 - `tenantDestinations[].exporters: {metrics: [...], logs: [...]}`; matching is
   shared, so a destination is defined once. Tenant data matching a destination
   without exporters for its signal is dropped and counted (no fall-through).
@@ -398,7 +399,7 @@ signal. Logs use the `log` OTTL context and the resource namespace only (no
   `<type>/tenant-<dest>-<signal>-<name>`; shared `debug/tenant-unmatched` and
   `headers_setter/tenant`.
 
-Known gap: platform logs keep inbound `mt.*` attributes from OTLP senders (harmless, not
+Known gap: platform logs keep inbound `hostel.*` attributes from OTLP senders (harmless, not
 used for platform routing).
 
 ## Status assessment (2026-12-27)
@@ -435,21 +436,28 @@ Weaknesses, in priority order:
 
 ## Adding processors
 
-- Per collector (main place): define under `collectors.<name>.config.processors`
-  and list it in that collector's base pipeline
-  (`collectors.<name>.config.service.pipelines.<signal>.processors`). The list
-  replaces the default, so write it out in full. The `<signal>/platform` and
-  `<signal>/tenant` pipelines copy the final list and insert their filters
-  before `queue_batch` (or `batch`), so one entry covers all three. The chart then
-  removes the base pipeline if it only exports to `debug`.
-- The chart changes that list: the `kubernetesAttributes` preset puts
-  `k8s_attributes` first, `memory_limiter` is then moved before it, and `rewriteDeprecatedComponentNames` renames old
-  names (e.g. `resourcedetection/env` -> `resource_detection/env`).
-- `defaultCRConfig.config.processors` makes a definition available to all
-  collectors, but pipeline lists are not merged.
-- Destination pipelines contain only chart processors; there is no extension
-  point there yet. Exporter settings (queue, retry) go in the exporter
-  `config`.
+There is one place for own processing, `processors.<signal>` of a destination
+(`platformDestination` and each entry of `tenantDestinations`). It lists names; the
+definitions are in `defaultCRConfig.config.processors`, so every collector has them.
+
+Order of a tenant pipeline: the collector's own list with the tenant check
+right after `k8s_attributes`, routing by destination, partitioning (request metadata), the
+destination's `processors`, removal of the `hostel.*` attributes, exporter. The chart owns
+everything up to partitioning, so own steps cannot change where data goes.
+
+- Own steps run after partitioning, which has already written the tenant into the request
+  metadata. That is why only types that pass each request on at once are allowed
+  (template `destinationSteps`): `batch` and `log_dedup` lost all tenant logs in a test.
+- Processors in a collector's pipeline list
+  (`collectors.<name>.config.service.pipelines.<signal>.processors`) still work, for steps
+  that apply to all data. The list replaces the default. The tenant check is inserted after
+  the last `k8s_attributes` or `memory_limiter`, so later entries cannot hide the tenant.
+- An own pipeline that exports data of a routed receiver, except to `debug`, fails the
+  render (template `collector.rejectBypass`).
+- The `kubernetesAttributes` preset puts `k8s_attributes` first, `memory_limiter` is then
+  moved before it, and `rewriteDeprecatedComponentNames` renames old names.
+- Data with its own source and target (e.g. audit logs) gets a collector of its own. It
+  needs no routing, so the chart has no option for it.
 
 ## Proposed engineering guardrails
 

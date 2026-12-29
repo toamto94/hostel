@@ -41,7 +41,7 @@ save them as `values.yaml`. Four settings decide where data goes:
 | `tenantNamespaceSelector` | which namespaces are tenants, and the variables `{tenant}`, `{env}`, ... |
 | `tenantDestinations` | which backend a tenant's data goes to; the first match wins |
 | `tenantHeaders` | which tenant the backend stores the data under; `{tenant\|upper}` sends it in uppercase |
-| `platformExporters` | where data of all other namespaces and of the nodes goes |
+| `platformDestination` | where data of all other namespaces and of the nodes goes |
 
 A regex must match the whole namespace name. **A namespace that does not match is
 a platform namespace, so its data goes to the platform backends**, also if the
@@ -61,12 +61,13 @@ pass it on as an environment variable:
 extraEnvs:
   - name: BACKEND_AUTH
     valueFrom: {secretKeyRef: {name: backend-auth, key: authorization}}
-platformExporters:
-  logs:
-    - name: central
-      type: otlp_http
-      endpoint: https://loki-platform.example.com/otlp
-      config: {headers: {Authorization: "${env:BACKEND_AUTH}"}}
+platformDestination:
+  exporters:
+    logs:
+      - name: central
+        type: otlp_http
+        endpoint: https://loki-platform.example.com/otlp
+        config: {headers: {Authorization: "${env:BACKEND_AUTH}"}}
 ```
 
 Use `config.headers` in `tenantDestinations` too. `config.auth` does not work
@@ -194,16 +195,27 @@ environment. Describe names that are meant to be tenants with a second, looser r
 tenantNamespaceSelector:
   nearMiss:
     pattern: "id-?[0-9].*"
-    action: warn
 ```
 
 It must also match the whole name, and tenant namespaces may match it, too. It must
 not match real platform namespaces.
 
-| `action` | Data of a namespace that only matches `nearMiss.pattern` |
-| --- | --- |
-| `warn` (default) | goes to the platform backends and is reported |
-| `drop` | is dropped and reported, so it never gets to the platform team |
+Data of a namespace that only matches `nearMiss.pattern` is reported and goes to the
+platform backends. To drop it instead, so that it never gets to the platform team, add a
+filter to the platform destination:
+
+```yaml
+platformDestination:
+  processors: {metrics: [filter/misspelled], logs: [filter/misspelled]}
+defaultCRConfig:
+  config:
+    processors:
+      filter/misspelled:
+        log_conditions:
+          - conditions: ['IsMatch(resource.attributes["k8s.namespace.name"], "^id-?[0-9]")']
+        metric_conditions:
+          - conditions: ['IsMatch(resource.attributes["k8s.namespace.name"], "^id-?[0-9]") or IsMatch(datapoint.attributes["namespace"], "^id-?[0-9]")']
+```
 
 The report is in the log of the collector on the pod's node, with the number of
 items per namespace. This lists the names:
@@ -217,7 +229,7 @@ kubectl -n hostel logs --prefix --tail=-1 --since=1h --max-log-requests=100 \
 The example alert `HostelTenantNamespaceMisspelled` tells you when to look, see
 [Get alerts for lost data](#get-alerts-for-lost-data).
 
-It works only for signals with `platformExporters`. To fix a name, create the namespace
+It works only for signals with `platformDestination.exporters`. To fix a name, create the namespace
 again with the right one; Kubernetes cannot rename it.
 
 ### A new environment, datacenter or name pattern
@@ -273,7 +285,7 @@ first, and shorten the pattern only when its namespaces are gone.
 ## Get alerts for lost data
 
 The collectors count the data they drop, and hostel sends these counters to the
-platform metrics backend (`platformExporters.metrics`). Example alerts are in
+platform metrics backend (`platformDestination.exporters.metrics`). Example alerts are in
 [alerts.yaml](alerts.yaml). Download the file and load it there, for Mimir with:
 
 ```console
@@ -285,7 +297,7 @@ mimirtool rules load alerts.yaml --address=https://mimir-platform.example.com --
 | `HostelBackendRefusesData` | Data was **lost**: the backend refused it or was down for too long. |
 | `HostelQueueFull` | Data was **lost**: too much was waiting for the backend. |
 | `HostelTenantWithoutDestination` | Tenant data is **dropped**, because no entry in `tenantDestinations` matches. |
-| `HostelTenantNamespaceMisspelled` | A namespace looks like a tenant but does not match the pattern. Its data goes to the platform backends, or is **dropped** with `action: drop`. Needs `nearMiss.pattern`, see [Report misspelled names](#report-misspelled-names). |
+| `HostelTenantNamespaceMisspelled` | A namespace looks like a tenant but does not match the pattern. Its data goes to the platform backends, unless a filter of yours drops it. Needs `nearMiss.pattern`, see [Report misspelled names](#report-misspelled-names). |
 | `HostelPushedDataWithoutPod` | Pushed data of an unknown sender is **dropped**. |
 | `HostelQueueFilling` | Nothing is lost yet, but the backend is slow or down, or limits one tenant (only one queue fills). |
 | `HostelCollectorShortOfMemory` | A collector refuses new data. |
@@ -366,7 +378,7 @@ tenant: `printf id001 | md5sum | cut -c1` prints it for the tenant `id001`. The 
 | `exporter_sent_*` of the expected exporter | The backend accepted the data. | Check the tenant header and time range of your query. |
 | `exporter_sent_*` with `debug/tenant-unmatched` | Tenant data without a destination was **dropped**. | Add or fix the entry in `tenantDestinations`. |
 | `exporter_sent_*` with `debug/near-miss` | A namespace looks like a tenant, but does not match the pattern. | See [Report misspelled names](#report-misspelled-names). |
-| `processor_filter_*` with `filter/near-miss-*` | Data of such a namespace was **dropped** (`action: drop`). | The same. |
+| `processor_filter_*` with the name of your own filter | Your filter **dropped** data. | Expected, if its conditions are right. See "Change data before it is sent" in the chart README. |
 | `exporter_send_failed_*` | The backend refused the data and it was **dropped**. | Read the error, step 4. |
 | `exporter_queue_size` | Data waits, the backend is slow or down. | Read the error, step 4. |
 | `exporter_enqueue_failed_*` | The queue is full and data was **dropped**. | Fix the backend, see "Overload" in the chart README. |
@@ -390,6 +402,7 @@ kubectl -n hostel logs $C --since=10m |
 | `Exporting failed. Will retry` with status code 429 | The backend limits this tenant. Its data waits, and is dropped when its queue is full. | Raise the tenant's limit in the backend, or reduce what it sends. |
 | `Dropping data` with status code 401 or 403 | Login or tenant header is missing or wrong. | Check `config.headers` and `tenantHeaders`. |
 | `Dropping data` with status code 404 | The path is wrong. | The endpoint of Mimir and Loki ends in `/otlp`, without `/v1/logs` or `/v1/metrics`. |
+| `UNKNOWN_TOPIC_ID` | The Kafka topic was deleted and created again. The data waits. | Restart the collector's pods. Container logs that wait on disk are then sent; what waits in the `daemon` collector is lost. |
 | `Partial success response` | The backend refused some of the data and says why. | Often a limit of the tenant or a sample that is too old. |
 | `Memory usage is above soft limit` | New data is refused until memory is free again. | See "Overload" in the chart README. |
 
