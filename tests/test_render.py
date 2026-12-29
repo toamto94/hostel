@@ -162,6 +162,22 @@ def test_platform_monitors_keep_target_allocator_settings(tmp_path):
     assert rendered["prometheusCR"]["serviceMonitorSelector"] == {"matchLabels": {"a/b": "c"}}
 
 
+@pytest.mark.parametrize("deny", [True, False])
+def test_own_target_allocator_can_deny_file_access(tmp_path, deny):
+    """Without `platformMonitors`, the setting is up to the user."""
+    allocator = {"enabled": True, "prometheusCR": {"enabled": True, "denyFSAccessThroughSMs": deny}}
+    overlay = {"collectors": {"daemon": {"targetAllocator": allocator}}}
+    rendered = collectors(helm_template(VALUES, values=overlay, tmp_path=tmp_path))["t-daemon"]["targetAllocator"]
+    assert rendered["prometheusCR"]["denyFSAccessThroughSMs"] is deny
+
+
+def test_platform_monitors_always_deny_file_access(tmp_path):
+    allocator = {"prometheusCR": {"denyFSAccessThroughSMs": False}}
+    overlay = {**MONITORS, "collectors": {"daemon": {"targetAllocator": allocator}}}
+    rendered = collectors(helm_template(VALUES, values=overlay, tmp_path=tmp_path))["t-daemon"]["targetAllocator"]
+    assert rendered["prometheusCR"]["denyFSAccessThroughSMs"] is True
+
+
 @pytest.mark.parametrize(
     "overlay, message",
     [
@@ -181,6 +197,7 @@ def test_platform_monitors_keep_target_allocator_settings(tmp_path):
         ({**MONITORS, "collectors": {"daemon": {"presets": {"platformMetrics": {"enabled": False}}}}}, "exactly one collector"),
         ({**MONITORS, "collectors": {"daemon": {"targetAllocator": {"prometheusCR": {"serviceMonitorSelector": {}}}}}}, "cannot be combined with platformMonitors.enabled"),
         ({"platformMonitors": {"label": "no-value"}}, "platformMonitors/label"),
+        ({"collectors": {"daemon": {"targetAllocator": {"prometheusCR": {"denyFSAccessThroughSMs": "yes"}}}}}, "denyFSAccessThroughSMs"),
     ],
 )
 def test_invalid_values_fail(tmp_path, overlay, message):
