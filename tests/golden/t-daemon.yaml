@@ -290,7 +290,7 @@ receivers:
       - authorization:
           credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
           type: Bearer
-        job_name: kubelet
+        job_name: cadvisor
         metric_relabel_configs:
         - action: drop
           regex: container_cpu_(load_average_10s|system_seconds_total|user_seconds_total)

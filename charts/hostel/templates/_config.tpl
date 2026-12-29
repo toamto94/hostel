@@ -872,7 +872,7 @@ receivers:
   prometheus/cadvisor:
     config:
       scrape_configs:
-        - job_name: kubelet
+        - job_name: cadvisor
           scheme: https
           metrics_path: /metrics/cadvisor
           scrape_interval: {{ (dig "scrapeInterval" "30s" $cfg) }}
