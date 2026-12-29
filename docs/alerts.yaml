@@ -54,6 +54,16 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: "Tenant {{ $labels.signal }} are dropped: no entry in tenantDestinations matches."
+      # Only with `tenantNamespaceSelector.nearMiss.pattern`. The counter counts report lines, not
+      # data. The names are in the collectors' logs, see "Report misspelled names" in
+      # docs/operations.md. If a real platform namespace raises it, narrow the pattern.
+      - alert: HostelTenantNamespaceMisspelled
+        expr: |
+          sum(increase({__name__=~"otelcol_exporter_sent_metric_points(_total)?", exporter="debug/near-miss"}[10m])) > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "A namespace looks like a tenant but does not match the pattern, so its data goes to the platform backends or is dropped."
       # A few drops are normal when a pod starts. Counted once per path, so only look at one.
       - alert: HostelPushedDataWithoutPod
         expr: |

@@ -371,6 +371,25 @@ def test_lost_tenant_data_raises_alerts(verify):
         kubectl("-n", HOSTILE, "delete", "pod", "refused", "--ignore-not-found", "--wait=false")
 
 
+def test_misspelled_tenant_namespace_raises_an_alert(verify):
+    """`dve` is no environment. The alert may still hold from a run less than 10 minutes ago."""
+    namespace = "id001-shop-dve"
+    objects = [
+        {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": namespace}},
+        {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "app", "namespace": namespace},
+         "spec": {"terminationGracePeriodSeconds": 1, "containers": [
+             {"name": "app", "image": "busybox:1.38.0", "command": ["sh", "-c", "while true; do echo hello; sleep 5; done"]}]}},
+    ]
+    try:
+        kubectl("apply", "-f", "-", stdin=yaml.safe_dump_all(objects))
+        deadline = time.monotonic() + 180
+        while not firing(verify, "HostelTenantNamespaceMisspelled"):
+            assert time.monotonic() < deadline, "no alert for the misspelled namespace"
+            time.sleep(5)
+    finally:
+        kubectl("delete", "namespace", namespace, "--ignore-not-found", "--wait=false")
+
+
 def test_every_node_is_collected_including_the_control_plane(verify):
     """Container logs, kubelet, cAdvisor and node metrics of every node reach the platform backend."""
     nodes = {n["metadata"]["name"]: n["spec"].get("taints", []) for n in json.loads(kubectl("get", "nodes", "-o", "json"))["items"]}
