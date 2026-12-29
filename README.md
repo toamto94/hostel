@@ -1,4 +1,10 @@
-# hostel
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo/hostel-logo-dark.svg">
+    <img src="docs/logo/hostel-logo-light.svg" alt="hostel" height="90">
+  </picture>
+</h1>
+
 A telemetry stack for multi tenant k8s clusters
 
 The goal is an out-of-the-box Kubernetes logs and metrics pipeline: collect raw

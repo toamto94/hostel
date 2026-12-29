@@ -1129,6 +1129,15 @@ Assessment (asked by Tom: which approach is better):
 - Validated: routing tests with the real 0.167.0 Collector, which fail on the old
   chart, and the end-to-end tests in a kind cluster.
 
+### 2026-12-29 - Logo
+
+- hostel has its own logo (Tom approved it): an "h" that is also a bunk bed with two
+  guests. Files are in `docs/logo`; the lettering is Nunito ExtraBold as outlines.
+- The chart icon was the OpenTelemetry logo, and Apache-2.0 grants no trademark
+  rights. `Chart.yaml` now points to `docs/logo/hostel-icon.png` on `main`, and
+  `hack/sync-upstream.sh` keeps that icon.
+- No trademark search was done.
+
 ### 2026-12-29 - License
 
 - Tom chose Apache-2.0 for the whole repository, the license of the upstream chart
