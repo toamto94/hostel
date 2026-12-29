@@ -3,7 +3,16 @@
 This file was modified for hostel. The sections with versions below come from the
 upstream opentelemetry-kube-stack chart (see NOTICE).
 
-## hostel: queues of the daemon collector on disk
+## hostel 0.1.0 to 0.2.0
+
+**Upgrade while all backends work.** Otherwise container logs that wait for a tenant's
+backend stay behind, see "16 queues per tenant destination".
+
+Values of 0.1.0 still work, and the custom resource definitions are unchanged. All
+collectors restart. Kubernetes events of about 15 seconds are missing afterwards, until
+another collector takes over reading them.
+
+### Queues of the daemon collector on disk
 
 - Metrics, pushed data and events that wait for an OTLP backend are now in a temporary
   volume of the pod, up to 200 MiB per backend and signal, plus up to 25%. Check the free
@@ -12,7 +21,7 @@ upstream opentelemetry-kube-stack chart (see NOTICE).
 - The metrics exporters of the platform also send one request at a time, unless
   `num_consumers` is set.
 
-## hostel: 16 queues per tenant destination
+### 16 queues per tenant destination
 
 - Tenants of a destination no longer share one queue. Names of tenant OTLP exporters now
   end in `.0` to `.f`; adjust dashboards and alerts that use them, and settings for them
@@ -20,12 +29,16 @@ upstream opentelemetry-kube-stack chart (see NOTICE).
 - `queue_size` and `diskQueueMiB` are the total of the 16 queues. A tenant now has a
   sixteenth of the space, so raise them if tenants must bridge longer outages.
 - Logs that wait on disk for a tenant destination during the upgrade are not sent, because
-  the exporter names change. Upgrade while the backends work, then delete the files of the
-  old exporters in `/var/lib/otelcol/queue`.
+  the exporter names change. If you upgraded while a backend was down, set
+  `splitTenantQueues: false` once it works again: the old names return and the waiting logs
+  are sent. Then remove the setting.
+- The files of the old exporters stay in `/var/lib/otelcol/queue` on every node, for example
+  `exporter_otlp_http_tenant-dev-logs-loki_logs` next to the new `...-loki.0_logs`. Delete
+  them when their logs have been sent.
 - Metrics queues send one request at a time unless `num_consumers` is set.
 - `splitTenantQueues: false` keeps one queue.
 
-## hostel: collectors on control plane nodes
+### Collectors on control plane nodes
 
 The `daemon` and `logs` collectors now also run on nodes with the taint
 `node-role.kubernetes.io/control-plane:NoSchedule`. Each of these nodes gets two more
@@ -33,7 +46,18 @@ pods (together 200m CPU and 512 MiB of memory requested), and the queue for cont
 logs may share a disk with etcd. To keep them off, set
 `collectors.<name>.presets.controlPlaneNodes.enabled: false` for both.
 
-## hostel: one role per collector
+### Own metrics and pushed data
+
+- The collectors serve their own metrics on port 8888 of the pod address, no longer only
+  on localhost, and `platformExporters` receive them as job `hostel-collector`.
+- Pushed data without a known pod, for example from host-network pods, no longer gets the
+  node of the collector that received it. Senders can set `k8s.node.name` themselves.
+
+## hostel before 0.1.0
+
+Only for installations from a checkout older than the first release.
+
+### One role per collector
 
 - The shared ClusterRole `<release>-collector` is replaced by one role per collector and
   target allocator, with only the permissions its config needs. Bindings of your own to
@@ -46,7 +70,7 @@ logs may share a disk with etcd. To keep them off, set
 - The rules fit the default Collector image. Older images may need more, for example
   `replicasets` for `k8s.deployment.name`.
 
-## hostel: no more collector pod on other data
+### No more collector pod on other data
 
 - The collector's own `k8s.pod.name`, `k8s.pod.ip` and `k8s.namespace.name` are no
   longer added to data that lacks them. Adjust queries that select node exporter,
@@ -55,14 +79,14 @@ logs may share a disk with etcd. To keep them off, set
 - `resource_detection` uses `env.attributes`, which old Collector images reject. The
   default image supports it.
 
-## hostel: container logs wait on disk
+### Container logs wait on disk
 
 The `logs` collector now keeps logs that an OTLP backend does not accept yet in
 `/var/lib/otelcol/queue` on the node, up to 1000 MiB per backend. Check that the nodes
 have this much free disk, or lower
 `collectors.logs.presets.logsCollection.diskQueueMiB` (0 keeps them in memory).
 
-## hostel: resource limits and `queue_batch`
+### Resource limits and `queue_batch`
 
 - `collectors.daemon` and `collectors.logs` now set `resources`, which take
   precedence over `defaultCRConfig.resources`. Set them per collector.
