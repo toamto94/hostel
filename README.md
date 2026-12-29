@@ -5,32 +5,33 @@
   </picture>
 </h1>
 
-A telemetry stack for multi tenant k8s clusters
+Logs and metrics for Kubernetes clusters that several teams share. hostel collects them on
+every node and sends each tenant's data to that tenant's backend, and everything else to
+the platform team's. Tenants are recognized by the names of their namespaces, so a new
+tenant needs no configuration change.
 
-The goal is an out-of-the-box Kubernetes logs and metrics pipeline: collect raw
-telemetry, enrich it with trusted tenant identity, process it, and export it to
-the correct tenant backend.
+**You don't need the upstream chart next to it.** hostel is a full alternative to
+[opentelemetry-kube-stack](https://github.com/open-telemetry/opentelemetry-helm-charts/tree/main/charts/opentelemetry-kube-stack)
+for multi-tenant clusters: a fork that installs the same parts and adds the tenant routing.
 
-Design, decisions and open questions: [design](docs/design.md) and
-[work log](docs/work-log/README.md), with one file per change.
-Usage, quick start and current status: [chart README](charts/hostel/README.md).
-Installing, adding and removing tenants, troubleshooting:
-[Install and operate hostel](docs/operations.md).
-Contributors and AI agents: start with [AGENTS.md](AGENTS.md).
+hostel is in early development (0.x) and not yet proven in production.
 
-The chart lives in `charts/hostel`. It is a fork of the
-upstream `opentelemetry-kube-stack` chart; the pristine upstream chart is kept
-on the `upstream` branch. To update to a new upstream release, run from a
-clean `main`:
+**[Start with the quick start](charts/hostel/README.md#quick-start)**
 
-```console
-hack/sync-upstream.sh <upstream-chart-version>
-```
+## Documentation
 
-After cloning, create the local branch first (`git branch upstream origin/upstream`)
-and push both branches after a sync (`git push origin main upstream`).
+| Page | For |
+| --- | --- |
+| [Chart README](charts/hostel/README.md) | quick start, how it works, all settings |
+| [Install and operate](docs/operations.md) | installing, upgrading, adding tenants, finding missing data |
+| [Routing](docs/routing.md) | which tenant data belongs to, and when it is dropped |
+| [Scrape more metrics](docs/metrics.md) | ServiceMonitors and your own scrape jobs |
+| [Backend outages and overload](docs/overload.md) | queues, limits, noisy tenants |
+| [Permissions](docs/permissions.md) | what the collectors may read |
+| [Design](docs/design.md) | why it is built this way |
 
-Metrics and logs are routed to platform and tenant backends; tenant namespaces are described with named regex groups that drive request headers and destinations, with exporters per signal; tenant request metadata also supports metadata-driven exporters such as Kafka (topic per tenant). Container log files are read by a dedicated `logs` daemonset.
+To try it on your own machine, use the [kind test cluster](tests/kind/README.md). To change
+hostel, read [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
