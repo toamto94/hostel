@@ -252,7 +252,14 @@ defaultCRConfig:
   upgradeStrategy: automatic
 
   # -- Configuration options for the collector
-  config: {}
+  # @default -- the collector's own metrics on port 8888 of the pod
+  config:
+    service:
+      telemetry:
+        metrics:
+          # Without this, only the pod itself can read the metrics.
+          readers:
+            - pull: {exporter: {prometheus: {host: 0.0.0.0, port: 8888}}}
   # receivers:
   #   otlp:
   #     protocols:
@@ -804,6 +811,12 @@ defaultCRConfig:
         portName: http
         scrapeInterval: 30s
         scrapeTimeout: 10s
+      # -- Scrapes the collectors' own metrics, such as the counters of dropped data, from
+      # the collectors on the same node. Enable it on one DaemonSet only.
+      collectors:
+        enabled: false
+        scrapeInterval: 30s
+        scrapeTimeout: 10s
     resourceDetection:
       env:
         enabled: false
@@ -879,6 +892,8 @@ collectors:
         kubelet:
           enabled: true
         kubeStateMetrics:
+          enabled: true
+        collectors:
           enabled: true
         podAnnotations:
           enabled: true

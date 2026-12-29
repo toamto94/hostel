@@ -345,6 +345,44 @@ receivers:
         tls_config:
           ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
           insecure_skip_verify: true
+  prometheus/collectors:
+    config:
+      scrape_configs:
+      - job_name: hostel-collector
+        kubernetes_sd_configs:
+        - namespaces:
+            names:
+            - obs
+          role: pod
+          selectors:
+          - field: spec.nodeName=${env:OTEL_K8S_NODE_NAME}
+            label: app.kubernetes.io/component=opentelemetry-collector,app.kubernetes.io/managed-by=opentelemetry-operator
+            role: pod
+        metric_relabel_configs:
+        - action: drop
+          regex: target_info
+          source_labels:
+          - __name__
+        relabel_configs:
+        - action: keep
+          regex: metrics
+          source_labels:
+          - __meta_kubernetes_pod_container_port_name
+        - action: keep
+          regex: Running
+          source_labels:
+          - __meta_kubernetes_pod_phase
+        - source_labels:
+          - __meta_kubernetes_namespace
+          target_label: namespace
+        - source_labels:
+          - __meta_kubernetes_pod_name
+          target_label: pod
+        - source_labels:
+          - __meta_kubernetes_pod_node_name
+          target_label: node
+        scrape_interval: 30s
+        scrape_timeout: 10s
   prometheus/kube_state_metrics:
     config:
       scrape_configs:
@@ -549,6 +587,7 @@ service:
       - prometheus/pod_annotations
       - prometheus/kubelet
       - prometheus/kube_state_metrics
+      - prometheus/collectors
     metrics/tenant:
       exporters:
       - routing/tenant-metrics
@@ -571,6 +610,7 @@ service:
       - prometheus/pod_annotations
       - prometheus/kubelet
       - prometheus/kube_state_metrics
+      - prometheus/collectors
     metrics/tenant-dev-dc1:
       exporters:
       - otlp_http/tenant-dev-dc1-metrics-mimir
@@ -605,3 +645,11 @@ service:
       - queue_batch
       receivers:
       - otlp
+  telemetry:
+    metrics:
+      readers:
+      - pull:
+          exporter:
+            prometheus:
+              host: 0.0.0.0
+              port: 8888

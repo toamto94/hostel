@@ -1,0 +1,88 @@
+# Example alerts for data that hostel loses or is about to lose, in the format of
+# Prometheus rule files. Load them where the platform metrics are stored
+# (platformExporters.metrics), and adjust thresholds and severities. What to do when one
+# fires: docs/operations.md, "Find missing data".
+#
+# The counters exist per exporter, i.e. per destination, not per tenant. A counter often
+# appears only with the first loss, which `increase` does not see. That is why the
+# expressions also look for counters that did not exist 10 minutes ago. `(_total)?` is
+# for backends that add this suffix.
+groups:
+  - name: hostel
+    rules:
+      # The label `exporter` names the destination: <type>/tenant-<destination>-<signal>-<name>
+      # or <type>/platform-<signal>-<name>.
+      - alert: HostelBackendRefusesData
+        expr: |
+          sum by (exporter) (
+            increase({__name__=~"otelcol_exporter_send_failed_(log_records|metric_points)(_total)?"}[10m]) > 0
+            or
+            (
+              {__name__=~"otelcol_exporter_send_failed_(log_records|metric_points)(_total)?"}
+              unless {__name__=~"otelcol_exporter_send_failed_(log_records|metric_points)(_total)?"} offset 10m
+            ) > 0
+          )
+        labels: {severity: critical}
+        annotations:
+          summary: "Data for {{ $labels.exporter }} was lost: the backend refused it or was down for too long."
+      - alert: HostelQueueFull
+        expr: |
+          sum by (exporter) (
+            increase({__name__=~"otelcol_exporter_enqueue_failed_(log_records|metric_points)(_total)?"}[10m]) > 0
+            or
+            (
+              {__name__=~"otelcol_exporter_enqueue_failed_(log_records|metric_points)(_total)?"}
+              unless {__name__=~"otelcol_exporter_enqueue_failed_(log_records|metric_points)(_total)?"} offset 10m
+            ) > 0
+          )
+        labels: {severity: critical}
+        annotations:
+          summary: "Data for {{ $labels.exporter }} was lost: the queue is full."
+      # Also fires if a destination has no exporter for one signal on purpose. In that case
+      # give it a `nop` exporter, see "Remove a tenant" in docs/operations.md.
+      - alert: HostelTenantWithoutDestination
+        expr: |
+          label_replace(sum(increase({__name__=~"otelcol_exporter_sent_log_records(_total)?", exporter="debug/tenant-unmatched"}[10m])) > 0, "signal", "logs", "", "")
+          or
+          label_replace(sum(increase({__name__=~"otelcol_exporter_sent_metric_points(_total)?", exporter="debug/tenant-unmatched"}[10m])) > 0, "signal", "metrics", "", "")
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Tenant {{ $labels.signal }} are dropped: no entry in tenantDestinations matches."
+      # A few drops are normal when a pod starts. Counted once per path, so only look at one.
+      - alert: HostelPushedDataWithoutPod
+        expr: |
+          sum by (filter, node) (
+            increase({__name__=~"otelcol_processor_filter_(logs|datapoints)_filtered(_total)?", filter=~"filter/tenant-unattributed-.+"}[5m])
+          ) > 0
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "Pushed data on node {{ $labels.node }} is dropped, because its sender is not a known pod."
+      # Early warning, nothing is lost yet.
+      - alert: HostelQueueFilling
+        expr: |
+          max by (exporter, node) (otelcol_exporter_queue_size / otelcol_exporter_queue_capacity) > 0.5
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "The queue for {{ $labels.exporter }} on node {{ $labels.node }} is more than half full."
+      - alert: HostelCollectorShortOfMemory
+        expr: |
+          sum by (pod) (rate({__name__=~"otelcol_receiver_refused_log_records(_total)?"}[5m])) > 0
+          or
+          sum by (pod) (rate({__name__=~"otelcol_receiver_refused_metric_points(_total)?"}[5m])) > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.pod }} refuses new data. Scraped metrics are lost, senders have to retry."
+      # Without these metrics, none of the alerts above can fire.
+      - alert: HostelCollectorMetricsMissing
+        expr: |
+          up{job=~"(.+/)?hostel-collector"} == 0
+          or
+          absent(up{job=~"(.+/)?hostel-collector"})
+        for: 10m
+        labels: {severity: critical}
+        annotations:
+          summary: "The metrics of {{ if $labels.pod }}{{ $labels.pod }}{{ else }}all collectors{{ end }} are missing."

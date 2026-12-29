@@ -234,3 +234,11 @@ service:
       - transform/tenant-cleanup-logs
       receivers:
       - routing/tenant-logs
+  telemetry:
+    metrics:
+      readers:
+      - pull:
+          exporter:
+            prometheus:
+              host: 0.0.0.0
+              port: 8888

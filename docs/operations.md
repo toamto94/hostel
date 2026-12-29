@@ -12,6 +12,7 @@ examples use namespaces like `id001-shop-dev-dc1`: tenant `id001`, environment
 - [Upgrade and uninstall](#upgrade-and-uninstall)
 - [Add a tenant](#add-a-tenant)
 - [Remove a tenant](#remove-a-tenant)
+- [Get alerts for lost data](#get-alerts-for-lost-data)
 - [Find missing data](#find-missing-data)
 
 ## Install
@@ -100,7 +101,9 @@ them afterwards. That takes a few seconds, or up to about three minutes if hoste
 was uninstalled just before, because the new operator waits for the old one's lease.
 
 Then look in the platform backend for the metric `up`. It should be 1 for the jobs
-`node-exporter`, `kubelet` and `cadvisor` on every node with a collector.
+`node-exporter`, `kubelet` and `cadvisor` on every node with a collector, and for
+`hostel-collector` once per collector pod. Some backends put the namespace in front
+of the job name, for example `hostel/hostel-collector`.
 
 Only log lines written after the installation are collected.
 
@@ -211,6 +214,33 @@ matches counts as a platform namespace, and its data goes to the platform
 backends. For the same reason, retire an environment by removing its destination
 first, and shorten the pattern only when its namespaces are gone.
 
+## Get alerts for lost data
+
+The collectors count the data they drop, and hostel sends these counters to the
+platform metrics backend (`platformExporters.metrics`). Example alerts are in
+[alerts.yaml](alerts.yaml). Load them there, for Mimir with:
+
+```console
+mimirtool rules load hostel/docs/alerts.yaml --address=https://mimir-platform.example.com --id=<platform tenant>
+```
+
+| Alert | Meaning |
+| --- | --- |
+| `HostelBackendRefusesData` | Data was **lost**: the backend refused it or was down for too long. |
+| `HostelQueueFull` | Data was **lost**: too much was waiting for the backend. |
+| `HostelTenantWithoutDestination` | Tenant data is **dropped**, because no entry in `tenantDestinations` matches. |
+| `HostelPushedDataWithoutPod` | Pushed data of an unknown sender is **dropped**. |
+| `HostelQueueFilling` | Nothing is lost yet, but the backend is slow or down. |
+| `HostelCollectorShortOfMemory` | A collector refuses new data. |
+| `HostelCollectorMetricsMissing` | The counters do not arrive, so the other alerts cannot fire. |
+
+The label `exporter` names the destination and signal. The counters do not name the
+tenant or namespace; [Find missing data](#find-missing-data) helps to narrow it down.
+
+Not covered: samples or log lines that a backend rejects in an otherwise successful
+response (`Partial success response` in the collector's log), and an outage of the
+platform metrics backend itself. Watch that backend from somewhere else.
+
 ## Find missing data
 
 ### 1. Where should the data go?
@@ -248,8 +278,10 @@ kubectl -n hostel get $C
 
 ### 3. What does the collector count?
 
-Each collector counts what it sent and dropped since it started. The address is
-only reachable inside the pod, so forward it:
+Each collector counts what it sent and dropped since it started. The platform metrics
+backend has these counters with the labels `pod` and `node`, for example
+`otelcol_exporter_sent_log_records{node="worker-1"}`. To read them from the collector
+directly, forward its port:
 
 ```console
 kubectl -n hostel port-forward $C 8888

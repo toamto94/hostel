@@ -295,3 +295,46 @@ def test_collectors_have_the_permissions_they_need_and_no_more():
         name = pod["metadata"]["name"]
         denied = [line for line in kubectl("-n", "hostel", "logs", name).splitlines() if "forbidden" in line.lower()]
         assert not denied, (name, denied[:3])
+
+
+def firing(verify, alert):
+    """Label sets for which the expression of an example alert holds, ignoring `for`."""
+    groups = yaml.safe_load((KIND.parents[1] / "docs" / "alerts.yaml").read_text())["groups"]
+    expression, = [rule["expr"] for group in groups for rule in group["rules"] if rule["alert"] == alert]
+    url = f"{verify.ENDPOINTS['mimir', 'prod']}/api/v1/query?" + urllib.parse.urlencode({"query": expression})
+    with verify.opener.open(urllib.request.Request(url, headers={"X-Scope-OrgID": "platform"}), timeout=20) as response:
+        return [series["metric"] for series in json.load(response)["data"]["result"]]
+
+
+def test_lost_tenant_data_raises_alerts(verify):
+    """The collectors' counters reach the platform backend, and the example alerts see the losses."""
+    names = {p["metadata"]["name"] for p in pods("-n", "hostel", "-l", "app.kubernetes.io/component=opentelemetry-collector")}
+    lost = "otlp_http/tenant-dev-metrics-mimir"
+    # Mimir refuses label values of more than 2048 characters.
+    body = {"resourceMetrics": [{"scopeMetrics": [{"metrics": [{"name": "hostel_probe_refused", "gauge": {"dataPoints": [
+        {"timeUnixNano": "NOW", "asDouble": 1, "attributes": [{"key": "long", "value": {"stringValue": "x" * 3000}}]}]}}]}]}]}
+    push = (f"while true; do echo '{json.dumps(body)}' | sed \"s/NOW/$(date +%s)000000000/\" | curl -sS --max-time 5 "
+            "-H 'Content-Type: application/json' -d @- http://hostel-daemon-collector.hostel.svc.cluster.local:4318/v1/metrics; sleep 5; done")
+    sender = {
+        "apiVersion": "v1", "kind": "Pod", "metadata": {"name": "refused", "namespace": HOSTILE},
+        "spec": {"terminationGracePeriodSeconds": 1, "containers": [{"name": "otlp", "image": "curlimages/curl:8.24.0", "command": ["sh", "-c", push]}]},
+    }
+
+    def wait_for(condition, message):
+        deadline = time.monotonic() + 180
+        while not condition():
+            assert time.monotonic() < deadline, message
+            time.sleep(5)
+
+    scraped = 'count by (pod) (last_over_time(up{job=~"(.+/)?hostel-collector"}[1m]) == 1)'
+    wait_for(lambda: verify.namespaces("mimir", "prod", "platform", "pod", scraped) >= names, "not every collector is scraped")
+    # id003-lab-staging has no destination.
+    wait_for(lambda: {a["signal"] for a in firing(verify, "HostelTenantWithoutDestination")} == {"logs", "metrics"}, "no alert for the tenant without a destination")
+    # HostelBackendRefusesData may still hold from a run less than 10 minutes ago.
+    for alert in ("HostelQueueFull", "HostelQueueFilling", "HostelCollectorShortOfMemory", "HostelCollectorMetricsMissing"):
+        assert firing(verify, alert) == [], alert
+    try:
+        kubectl("apply", "-f", "-", stdin=yaml.safe_dump(sender))
+        wait_for(lambda: {"exporter": lost} in firing(verify, "HostelBackendRefusesData"), "no alert for refused data")
+    finally:
+        kubectl("-n", HOSTILE, "delete", "pod", "refused", "--ignore-not-found", "--wait=false")
