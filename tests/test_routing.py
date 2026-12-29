@@ -543,7 +543,7 @@ def test_waiting_logs_survive_a_crash(rendered, otelcol, backend, tmp_path):
 
 def identity(backend, marker):
     """The attributes of an item that say which pod and node it belongs to."""
-    keys = {"k8s.namespace.name", "k8s.pod.name", "k8s.pod.ip", "k8s.node.name", "k8s.node.ip", "host.name", "k8s.cluster.name"}
+    keys = {"k8s.namespace.name", "k8s.pod.name", "k8s.pod.ip", "k8s.node.name", "k8s.node.ip", "host.name", "host.id", "k8s.cluster.name"}
     return {k: v for k, v in backend.resources[marker].items() if k in keys}
 
 
@@ -558,7 +558,31 @@ def test_pushed_data_never_gets_the_collectors_pod(start_daemon, backend, signal
     check_delivery(daemon, backend, {"known": tenant("dev-dc1", "id001", "dev/dc1"), "unknown": PLATFORM})
     assert identity(backend, "known") == {**NODE, "k8s.namespace.name": DEV, "k8s.pod.name": "app", "k8s.pod.ip": "127.0.1.1"}
     # Without a known pod, `k8s_attributes` takes the address of the sender.
-    assert identity(backend, "unknown") == {**NODE, "k8s.namespace.name": "kube-system", "k8s.pod.ip": UNKNOWN}
+    assert identity(backend, "unknown") == {"k8s.cluster.name": "test", "k8s.namespace.name": "kube-system", "k8s.pod.ip": UNKNOWN}
+
+
+@pytest.mark.parametrize("signal", ["metrics", "logs"])
+def test_pushed_data_without_a_pod_names_only_the_node_it_sent(start_daemon, backend, signal):
+    """Host-network pods and senders outside the cluster do not get the node of the collector."""
+    platform = {"k8s.namespace.name": "kube-system"}
+    # marker: (attributes the sender sets, expected node attributes)
+    cases = {
+        "none": ({}, {}),
+        "node": ({"k8s.node.name": "other"}, {"k8s.node.name": "other", "host.name": "other"}),
+        "host": ({"host.name": "vm", "host.id": "1"}, {"host.name": "vm", "host.id": "1"}),
+        "node-and-host": ({"k8s.node.name": "other", "host.name": "vm"}, {"k8s.node.name": "other", "host.name": "vm"}),
+        "internal-attributes": ({"mt.sender.k8s.node.name": "other", "mt.no_pod": "true"}, {}),
+    }
+    daemon = start_daemon([pod(DEV, "127.0.1.1")])
+    for marker, (sent, _) in cases.items():
+        push(daemon, signal, marker, UNKNOWN, {**platform, **sent})
+    # A known pod cannot choose its node.
+    push(daemon, signal, "known", "127.0.1.1", {"k8s.node.name": "other", "mt.no_pod": "true"})
+    check_delivery(daemon, backend, {"known": tenant("dev-dc1", "id001", "dev/dc1"), **{marker: PLATFORM for marker in cases}})
+    for marker, (_, node) in cases.items():
+        assert identity(backend, marker) == {**platform, **node, "k8s.cluster.name": "test", "k8s.pod.ip": UNKNOWN}, marker
+    assert identity(backend, "known") == {**NODE, "k8s.namespace.name": DEV, "k8s.pod.name": "app", "k8s.pod.ip": "127.0.1.1"}
+    assert not [key for found in backend.resources.values() for key in found if key.startswith("mt.")]
 
 
 def test_container_logs_carry_their_own_pod(rendered, otelcol, backend, kubernetes, tmp_path):
