@@ -22,7 +22,7 @@ clusterName: "unknown_k8s_cluster"
 # -- Select tenant namespaces by prefix or regex; an empty pattern disables selection.
 # A regex must match the whole namespace name. Named groups become variables for
 # `tenantHeaders` and `tenantDestinations`, together with `{namespace}` and `{tenant}`
-# (the group `tenant`, otherwise the namespace name).
+# (the group `tenant`, otherwise the namespace name). Use each group name only once.
 tenantNamespaceSelector:
   matchType: prefix
   pattern: ""

@@ -227,6 +227,8 @@ def test_platform_monitors_always_deny_file_access(tmp_path):
         ({"tenantNamespaceSelector": {"pattern": ""}}, "requires tenantNamespaceSelector.pattern"),
         ({"tenantNamespaceSelector": {"pattern": "id("}}, "missing closing"),
         ({"tenantNamespaceSelector": {"pattern": "(?P<namespace>.+)"}}, "'namespace' is reserved"),
+        ({"tenantNamespaceSelector": {"pattern": "(?P<tenant>a[0-9]+)-.+|(?P<tenant>b[0-9]+)-.+"}}, "'tenant' is used more than once"),
+        ({"tenantNamespaceSelector": {"pattern": "(?P<tenant>[a-z]+)-(?P<env>dev)|(?P<app>[a-z]+)-(?<env>prod)"}}, "'env' is used more than once"),
         ({"tenantHeaders": {"X-Scope-OrgID": "{nope}"}}, "unknown variable {nope}"),
         ({"tenantHeaders": {"X-Scope-OrgID": "static"}}, "must reference at least one variable"),
         ({"tenantMetadata": {"tenant_header_0": "{tenant}"}}, "is reserved"),

@@ -30,4 +30,5 @@ jobs:
             | tar xz -C "$RUNNER_TEMP" otelcol-contrib
           echo "OTELCOL=$RUNNER_TEMP/otelcol-contrib" >> "$GITHUB_ENV"
       - run: helm lint charts/hostel
+      - run: helm package charts/hostel --destination "$RUNNER_TEMP"
       - run: python -m pytest tests -v
