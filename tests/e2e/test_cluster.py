@@ -295,3 +295,19 @@ def test_collectors_have_the_permissions_they_need_and_no_more():
         name = pod["metadata"]["name"]
         denied = [line for line in kubectl("-n", "hostel", "logs", name).splitlines() if "forbidden" in line.lower()]
         assert not denied, (name, denied[:3])
+
+
+def test_every_node_is_collected_including_the_control_plane(verify):
+    """Container logs, kubelet, cAdvisor and node metrics of every node reach the platform backend."""
+    nodes = {n["metadata"]["name"]: n["spec"].get("taints", []) for n in json.loads(kubectl("get", "nodes", "-o", "json"))["items"]}
+    assert any(t["key"] == "node-role.kubernetes.io/control-plane" for taints in nodes.values() for t in taints)
+    checks = {
+        "container logs": ("loki", "k8s_node_name", f"sum by (k8s_node_name) (count_over_time({verify.STREAMS} | k8s_pod_uid != `` [$window]))"),
+        **{job: ("mimir", "node", f'count by (node) (last_over_time(up{{job="{job}"}}[$window]) == 1)') for job in ("kubelet", "cadvisor", "node-exporter")},
+        "node metrics": ("mimir", "node", "count by (node) (last_over_time(node_memory_MemTotal_bytes[$window]))"),
+    }
+    deadline = time.monotonic() + 180
+    while missing := {name: absent for name, (backend, label, query) in checks.items()
+                      if (absent := set(nodes) - verify.namespaces(backend, "prod", "platform", label, query))}:
+        assert time.monotonic() < deadline, f"no data: {missing}"
+        time.sleep(5)

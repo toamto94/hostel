@@ -260,7 +260,7 @@ spec:
   volumeClaimTemplates:
   {{- toYaml . | nindent 4 }}
   {{- end }}
-  {{- with $collector.tolerations }}
+  {{- with (include "opentelemetry-kube-stack.collector.tolerations" $collector | fromYamlArray) }}
   tolerations:
   {{- toYaml . | nindent 4 }}
   {{- end }}

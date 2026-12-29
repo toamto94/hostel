@@ -247,3 +247,28 @@ def test_invalid_values_fail(tmp_path, overlay, message):
     result = helm_template(VALUES, values=overlay, tmp_path=tmp_path)
     assert result.returncode != 0
     assert message in result.stderr
+
+
+CONTROL_PLANE = {"key": "node-role.kubernetes.io/control-plane", "operator": "Exists", "effect": "NoSchedule"}
+OTHER = {"key": "dedicated", "operator": "Exists"}
+
+
+@pytest.mark.parametrize("values, daemon, logs", [
+    ({}, [CONTROL_PLANE], [CONTROL_PLANE]),
+    ({"collectors": {"logs": {"presets": {"controlPlaneNodes": {"enabled": False}}}}}, [CONTROL_PLANE], None),
+    # Own tolerations add to it, at both levels, and are kept when it is off.
+    ({"defaultCRConfig": {"tolerations": [OTHER]}}, [OTHER, CONTROL_PLANE], [OTHER, CONTROL_PLANE]),
+    ({"collectors": {"daemon": {"tolerations": [OTHER], "presets": {"controlPlaneNodes": {"enabled": False}}}}}, [OTHER], [CONTROL_PLANE]),
+    # The way to do it before the preset existed.
+    ({"defaultCRConfig": {"tolerations": [CONTROL_PLANE]}}, [CONTROL_PLANE], [CONTROL_PLANE]),
+])
+def test_node_collectors_tolerate_control_plane_nodes(tmp_path, values, daemon, logs):
+    specs = collectors(helm_template(values=values, tmp_path=tmp_path))
+    assert (specs["t-daemon"].get("tolerations"), specs["t-logs"].get("tolerations")) == (daemon, logs)
+
+
+def test_other_collectors_stay_off_control_plane_nodes(tmp_path):
+    specs = collectors(helm_template(values={"collectors": {"extra": {"suffix": "extra", "enabled": True, "mode": "deployment", "config": {
+        "receivers": {"otlp": {"protocols": {"grpc": {}}}}, "exporters": {"debug": {}},
+        "service": {"pipelines": {"logs": {"receivers": ["otlp"], "exporters": ["debug"]}}}}}}}, tmp_path=tmp_path))
+    assert "tolerations" not in specs["t-extra"]

@@ -603,6 +603,10 @@ defaultCRConfig:
     # -- Adds the tenant logs pipelines exporting to `tenantDestinations`.
     tenantLogs:
       enabled: false
+    # -- Lets the collector run on control plane nodes, by adding their usual `NoSchedule`
+    # taint to `tolerations`.
+    controlPlaneNodes:
+      enabled: false
     # -- Configures the collector to collect logs.
     # Adds the file_log receiver to the logs pipeline
     # and adds the necessary volumes and volume mounts.
@@ -850,6 +854,8 @@ collectors:
     # Mutually exclusive with `presets.prometheus.*`, which this chart uses by default.
     scrape_configs_file: ""
     presets:
+      controlPlaneNodes:
+        enabled: true
       platformMetrics:
         enabled: true
       tenantMetrics:
@@ -968,6 +974,8 @@ collectors:
       requests: {cpu: 100m, memory: 256Mi}
       limits: {memory: 512Mi}
     presets:
+      controlPlaneNodes:
+        enabled: true
       platformLogs:
         enabled: true
       tenantLogs:

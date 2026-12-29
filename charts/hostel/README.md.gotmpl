@@ -115,8 +115,8 @@ prometheus:
   collector. ServiceMonitors with credentials from a Secret do not work, because
   the target allocator may not read Secrets. It logs a "secrets is forbidden"
   error from time to time, which is harmless.
-- Pods on nodes without a `daemon` collector, by default control plane nodes, are
-  not scraped.
+- Pods on nodes without a `daemon` collector (nodes with a taint other than the control
+  plane's) are not scraped.
 - Requires Kubernetes 1.30 or later. Further settings of the target allocator go
   in `collectors.daemon.targetAllocator`.
 

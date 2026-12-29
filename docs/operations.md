@@ -69,12 +69,23 @@ platformExporters:
 Use `config.headers` in `tenantDestinations` too. `config.auth` does not work
 there together with `tenantHeaders`.
 
-Collectors run on every node without a taint. To include control plane nodes:
+Collectors run on every node without a taint and on control plane nodes with the usual
+taint `node-role.kubernetes.io/control-plane:NoSchedule`. There they request 200m CPU
+and 512 MiB of memory in total, and the queue for container logs may share a disk with
+etcd. To leave the control plane nodes out:
+
+```yaml
+collectors:
+  daemon: {presets: {controlPlaneNodes: {enabled: false}}}
+  logs: {presets: {controlPlaneNodes: {enabled: false}}}
+```
+
+For nodes with other taints, add them; this does not change the control plane setting:
 
 ```yaml
 defaultCRConfig:
   tolerations:
-    - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+    - {key: dedicated, operator: Exists, effect: NoSchedule}
 ```
 
 ### 2. Install the chart
@@ -241,7 +252,7 @@ echo "node: $NODE collector: $C"
 kubectl -n hostel get $C
 ```
 
-- No collector: the node has a taint, see the tolerations in [Install](#1-write-the-values).
+- No collector: the node has a taint that the collectors do not tolerate, see [Install](#1-write-the-values).
 - Not ready or restarting: `kubectl -n hostel logs $C --previous` and
   `kubectl -n hostel describe $C`. `OOMKilled` means it needs more memory, see
   "Overload" in the chart README.
