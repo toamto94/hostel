@@ -2207,6 +2207,10 @@
             "type": "string"
           },
           "description": "List of namespaces to exclude from scraping"
+        },
+        "denyFSAccessThroughSMs": {
+          "type": "boolean",
+          "description": "Ignore monitors that read files of the collector, such as its service account token"
         }
       },
       "additionalProperties": false,

@@ -23,10 +23,7 @@ model: a controller as dynamic source of `tenantDestinations`.
 
 **Gaps found by the controller-design comparison (see session history):**
 header values cannot change case (e.g. backends expecting an uppercase tenant
-code); the schema rejects
-`targetAllocator.prometheusCR.denyFSAccessThroughSMs` (security-critical for
-tenant ServiceMonitors; `platformMonitors` sets it itself). Tenant-written
-monitors are not supported (low priority, Tom 2026-12-29).
+code). Tenant-written monitors are not supported (low priority, Tom 2026-12-29).
 
 **Known gaps to decide:** a regex reusing a group name across alternatives
 is accepted but yields wrong (empty) variables; namespaces that do not fully
@@ -1165,6 +1162,16 @@ Assessment (asked by Tom: which approach is better):
   the node of the collector that receives them, and their client address as `k8s.pod.ip`.
 - Validated: routing tests with the real 0.167.0 Collector, which fail on the old
   chart, and the end-to-end tests in a kind cluster.
+
+### 2026-12-29 - Accept `denyFSAccessThroughSMs` in the values schema
+
+- The schema rejected `targetAllocator.prometheusCR.denyFSAccessThroughSMs`, so
+  only `platformMonitors` could set it. It is now a boolean in the schema, for
+  users who configure the target allocator themselves.
+- The chart sets no default for them: it is off, as in the operator, unless they set
+  it. With `platformMonitors` it stays on, even if the values say `false`.
+- Validated: render tests and the routing tests with the real 0.167.0 Collector.
+  Not run in a cluster.
 
 ### 2026-12-29 - Logo
 
