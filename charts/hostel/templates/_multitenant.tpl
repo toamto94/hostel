@@ -161,6 +161,10 @@ namespace it extracts. So these processors run before all others:
 4. `filter/<path>-unattributed-*` drops and counts what still has no namespace, such
    as the first pushes of a new pod. It runs before `resource_detection`, which adds
    the collector's own namespace if the values override its `env` settings.
+5. `transform/pushed-node-*` runs after the last `resource_detection`, which adds the
+   collector's own node. Without a known pod, the sender can be on any node or on none,
+   so only the `host.*` and `k8s.node.*` attributes it sent itself stay. Steps 1 and 3
+   keep them as `mt.sender.*` until then.
 Not needed if all receivers only collect. Returns the new processor list. Args:
 collector, receivers, processors, signal, path, tenantNamespaceRegex.
 */}}
@@ -199,15 +203,31 @@ collector, receivers, processors, signal, path, tenantNamespaceRegex.
 {{- $connection := printf "%s/connection" (get .collector._componentNames "k8sattributes") }}
 {{- $namespace := printf "transform/pushed-namespace-%s" .signal }}
 {{- $filter := printf "filter/%s-unattributed-%s" .path .signal }}
+{{- $node := printf "transform/pushed-node-%s" .signal }}
+{{- $lastDetection := -1 }}
+{{- range $i, $processor := .processors }}
+{{- if regexMatch "^resource_?detection(/|$)" $processor }}
+{{- $lastDetection = $i }}
+{{- end }}
+{{- end }}
 {{- /* delete_matching_keys, because delete_key leaves the second of two equal keys. */}}
 {{- $claimsStatements := list
   "delete_matching_keys(resource.attributes, \"^mt\\\\.\")"
   "set(resource.attributes[\"mt.claimed\"], resource.attributes[\"k8s.namespace.name\"])"
+  "set(resource.attributes[\"mt.sender.k8s.node.name\"], resource.attributes[\"k8s.node.name\"]) where resource.attributes[\"k8s.node.name\"] != nil"
   (printf "delete_matching_keys(resource.attributes, \"^(?:%s)$\")" (include "opentelemetry-kube-stack.ottlString" (join "|" $quoted)))
 }}
 {{- $namespaceStatements := list
+  "set(resource.attributes[\"mt.no_pod\"], true) where resource.attributes[\"k8s.namespace.name\"] == nil"
+  "replace_all_patterns(resource.attributes, \"key\", \"^((?:host|k8s\\\\.node)\\\\.)\", \"mt.sender.$$1\") where resource.attributes[\"mt.no_pod\"] == true"
   (printf "set(resource.attributes[\"k8s.namespace.name\"], resource.attributes[\"mt.claimed\"]) where resource.attributes[\"k8s.namespace.name\"] == nil and not IsMatch(resource.attributes[\"mt.claimed\"], \"%s\")" (include "opentelemetry-kube-stack.ottlString" .tenantNamespaceRegex))
-  "delete_matching_keys(resource.attributes, \"^mt\\\\.\")"
+  "delete_key(resource.attributes, \"mt.claimed\")"
+  "delete_matching_keys(resource.attributes, \"^mt\\\\.\") where resource.attributes[\"mt.no_pod\"] == nil"
+}}
+{{- $nodeStatements := list
+  "delete_matching_keys(resource.attributes, \"^(?:host|k8s\\\\.node)\\\\.\")"
+  "replace_all_patterns(resource.attributes, \"key\", \"^mt\\\\.sender\\\\.\", \"\")"
+  "delete_key(resource.attributes, \"mt.no_pod\")"
 }}
 {{- $connectionConfig := pick $main "auth_type" "context" "filter" }}
 {{- if and (not $main) (eq .collector.mode "daemonset") }}
@@ -225,8 +245,10 @@ collector, receivers, processors, signal, path, tenantNamespaceRegex.
   $connection $connectionConfig
   $namespace (dict "error_mode" "propagate" $s.statements (list (dict "context" "resource" "conditions" (list $pushed) "statements" $namespaceStatements)))
   $filter (dict "error_mode" "propagate" $s.conditions (list (dict "conditions" (list (printf "resource.attributes[\"k8s.namespace.name\"] == nil and %s" $pushed)))))
+  $node (dict "error_mode" "propagate" $s.statements (list (dict "context" "resource" "conditions" (list "resource.attributes[\"mt.no_pod\"] == true") "statements" $nodeStatements)))
 )) }}
-{{- concat (list $claims $connection $namespace $filter) .processors | toYaml }}
+{{- $split := add1 $lastDetection | int }}
+{{- concat (list $claims $connection $namespace $filter) (slice .processors 0 $split) (list $node) (slice .processors $split) | toYaml }}
 {{- end }}
 {{- end }}
 

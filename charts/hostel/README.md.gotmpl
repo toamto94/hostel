@@ -46,6 +46,8 @@ node-exporter.
   The collector counts it in `otelcol_processor_filter_logs_filtered` and
   `otelcol_processor_filter_datapoints_filtered`, with a `filter` label
   containing `unattributed`.
+  Accepted data of such senders gets no node name, because the collector cannot
+  know their node. They can set `k8s.node.name` and `host.name` themselves.
 - **Tenant identity on the wire**: `tenantHeaders` (e.g. `X-Scope-OrgID` for
   Mimir and Loki) and `tenantMetadata` (request metadata, e.g. a Kafka topic
   per tenant). New tenant namespaces need no config change or restart.

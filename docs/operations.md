@@ -303,7 +303,8 @@ kind of data that is missing.
   next two cases.
 - **Pods with `hostNetwork: true` and senders outside the cluster** cannot be tied
   to a pod. They may only name a namespace that is not a tenant, in the resource
-  attribute `k8s.namespace.name`.
+  attribute `k8s.namespace.name`. Their data has no node name unless they set
+  `k8s.node.name` as well, for example from `spec.nodeName` through the downward API.
 - **A gateway or proxy in between** makes all data belong to the gateway's
   namespace. Let the applications send to hostel directly.
 - **Connections time out on some nodes.** The service only leads to the collector on
