@@ -1,4 +1,5 @@
 """Checks on `helm template` output: samples render, bad input fails, config is unchanged."""
+import copy
 import json
 import os
 import re
@@ -40,10 +41,30 @@ def test_defaults_add_no_multi_tenant_pipelines():
         assert not [p for p in spec["config"]["service"]["pipelines"] if "/" in p]
 
 
+DIGITS = "0123456789abcdef"
+
+
+def without_queue_copies(config):
+    """Checks that the 16 queues of a destination only differ in their digit and keeps the first."""
+    config = copy.deepcopy(config)
+    for section in (config["exporters"], config["service"]["pipelines"]):
+        for first in [name for name in section if name.endswith(".0")]:
+            for digit in DIGITS[1:]:
+                expected = json.dumps(section[first]).replace('.0"', f'.{digit}"')
+                assert json.dumps(section.pop(first[:-1] + digit)) == expected
+    for connector in config["connectors"].values():
+        if "default_pipelines" not in connector:
+            routes = [(route["condition"], *route["pipelines"]) for route in connector["table"]]
+            pipeline = routes[0][1][:-1]
+            assert routes == [(f'otelcol.client.metadata["tenant_queue"][0] == "{d}"', pipeline + d) for d in DIGITS]
+            del connector["table"][1:]
+    return config
+
+
 @pytest.mark.parametrize("name", ["t-daemon", "t-logs"])
 def test_collector_config_matches_golden(rendered, name):
     """Regenerate with UPDATE_GOLDEN=1 and review the diff."""
-    actual = yaml.safe_dump(rendered[name]["config"], width=1000)
+    actual = yaml.safe_dump(without_queue_copies(rendered[name]["config"]), width=1000)
     path = GOLDEN / f"{name}.yaml"
     if os.environ.get("UPDATE_GOLDEN"):
         path.write_text(actual)
@@ -91,9 +112,9 @@ def test_memory_limiter_comes_first(rendered):
     """Also before the processors that presets and the multi-tenant paths put first."""
     for spec in rendered.values():
         for name, pipeline in spec["config"]["service"]["pipelines"].items():
-            # Data from the routing connector has already passed the limiter.
+            # Data from the routing connectors has already passed the limiter.
             fed_by_connector = pipeline["receivers"][0].startswith("routing/")
-            assert (pipeline["processors"][0] == "memory_limiter") != fed_by_connector, name
+            assert (pipeline["processors"][:1] == ["memory_limiter"]) != fed_by_connector, name
 
 
 def test_base_pipeline_stays_if_it_has_an_own_exporter(tmp_path):
@@ -119,6 +140,17 @@ def test_go_memory_limit_follows_the_container_limit(tmp_path, daemon, expected)
 
 
 MONITORS = {"platformMonitors": {"enabled": True}}
+
+
+def test_collectors_metrics_are_scraped_from_the_same_node(rendered):
+    for spec in rendered.values():
+        reader, = spec["config"]["service"]["telemetry"]["metrics"]["readers"]
+        assert reader["pull"]["exporter"]["prometheus"] == {"host": "0.0.0.0", "port": 8888}
+    assert "prometheus/collectors" not in rendered["t-logs"]["config"]["receivers"]
+    job, = rendered["t-daemon"]["config"]["receivers"]["prometheus/collectors"]["config"]["scrape_configs"]
+    discovery, = job["kubernetes_sd_configs"]
+    assert discovery["namespaces"] == {"names": ["obs"]}
+    assert discovery["selectors"][0]["field"] == "spec.nodeName=${env:OTEL_K8S_NODE_NAME}"
 
 
 def documents(result, kind):
@@ -176,6 +208,7 @@ def test_platform_monitors_keep_target_allocator_settings(tmp_path):
     assert rendered["prometheusCR"]["serviceMonitorSelector"] == {"matchLabels": {"a/b": "c"}}
 
 
+NO_DISK = {"presets": {"temporaryDiskQueue": {"sizeMiB": 0}}}
 DISK = {"storage": "file_storage/queue", "sizer": "bytes", "queue_size": 1000 * 2**20}
 
 
@@ -194,21 +227,101 @@ DISK = {"storage": "file_storage/queue", "sizer": "bytes", "queue_size": 1000 * 
 )
 def test_log_queue_is_on_disk(tmp_path, exporter, queue, retry):
     exporters = {"logs": [{**EXPORTER, **exporter}]}
-    overlay = {"tenantHeaders": {"X-Scope-OrgID": None}, "platformExporters": exporters, "tenantDestinations": [{"name": "d", "exporters": exporters}]}
+    overlay = {"collectors": {"daemon": NO_DISK}, "tenantHeaders": {"X-Scope-OrgID": None}, "platformExporters": exporters, "tenantDestinations": [{"name": "d", "exporters": exporters}]}
     specs = collectors(helm_template(VALUES, values=overlay, tmp_path=tmp_path))
     kind = exporter.get("type", EXPORTER["type"])
-    for name in (f"{kind}/platform-logs-x", f"{kind}/tenant-d-logs-x"):
+    split = queue is not None and queue.get("enabled", True)
+    for name in (f"{kind}/platform-logs-x", f"{kind}/tenant-d-logs-x" + (".0" if split else "")):
         config = specs["t-logs"]["config"]["exporters"][name]
         actual = config.get("sending_queue")
         if actual and "batch" in actual:
             actual["batch"].pop("partition", None)
-        assert actual == queue
+        if split and name.endswith(".0"):  # the limit is the total of the 16 queues
+            assert actual == {**queue, "queue_size": queue["queue_size"] // 16}
+        else:
+            assert actual == queue
         assert config.get("retry_on_failure", {}).get("max_elapsed_time") == retry
-        # The daemon has no directory on the host.
         assert "storage" not in specs["t-daemon"]["config"]["exporters"][name].get("sending_queue", {})
     on_disk = bool(queue and "storage" in queue)
     assert ("file_storage/queue" in specs["t-logs"]["config"]["service"]["extensions"]) == on_disk
     assert "file_storage/queue" not in specs["t-daemon"]["config"]["extensions"]
+
+
+def tenant_exporters(tmp_path, signal, exporters, **values):
+    overlay = {"tenantDestinations": [{"name": "d", "exporters": {signal: exporters}}], **values}
+    config = collectors(helm_template(VALUES, values=overlay, tmp_path=tmp_path))["t-daemon"]["config"]
+    return config, {n: e for n, e in config["exporters"].items() if f"/tenant-d-{signal}-" in n}
+
+
+@pytest.mark.parametrize(
+    "queue, size",
+    [
+        ({"queue_size": 3}, 1),
+        # A queue smaller than a batch keeps the collector from starting.
+        ({"queue_size": 32000, "sizer": "items", "batch": {"min_size": 5000}}, 5000),
+        ({"queue_size": 32000, "sizer": "items", "batch": {}}, 8192),
+        ({"queue_size": 32000, "sizer": "bytes", "batch": {"sizer": "items", "min_size": 5000}}, 2000),
+        ({"queue_size": 32000, "batch": {"min_size": 5000}}, 2000),
+    ],
+)
+def test_queue_size_is_the_total(tmp_path, queue, size):
+    _, exporters = tenant_exporters(tmp_path, "metrics", [{**EXPORTER, "config": {"sending_queue": queue}}])
+    assert len(exporters) == 16
+    assert {e["sending_queue"]["queue_size"] for e in exporters.values()} == {size}
+
+
+def test_only_otlp_exporters_are_split(tmp_path):
+    kafka = {"name": "k", "type": "kafka", "tenantHeaders": False}
+    config, exporters = tenant_exporters(tmp_path, "logs", [kafka, EXPORTER])
+    assert set(exporters) == {"kafka/tenant-d-logs-k", *(f"otlp_http/tenant-d-logs-x.{d}" for d in DIGITS)}
+    for digit in DIGITS:
+        pipeline = config["service"]["pipelines"][f"logs/tenant-d.{digit}"]
+        assert pipeline["exporters"] == ["kafka/tenant-d-logs-k", f"otlp_http/tenant-d-logs-x.{digit}"]
+
+
+def test_queues_can_stay_shared(tmp_path):
+    config, exporters = tenant_exporters(tmp_path, "metrics", [EXPORTER], splitTenantQueues=False, collectors={"daemon": NO_DISK})
+    assert set(exporters) == {"otlp_http/tenant-d-metrics-x"}
+    assert exporters["otlp_http/tenant-d-metrics-x"]["sending_queue"] == {"num_consumers": 1}
+    assert "tenant_queue" not in json.dumps(config)
+
+
+def test_metrics_are_sent_in_order(tmp_path):
+    own = {**EXPORTER, "name": "own", "config": {"sending_queue": {"num_consumers": 4}}}
+    platform = {"metrics": [EXPORTER, {"name": "k", "type": "kafka"}]}
+    config, exporters = tenant_exporters(tmp_path, "metrics", [EXPORTER, own], platformExporters=platform, collectors={"daemon": NO_DISK})
+    assert config["exporters"]["otlp_http/platform-metrics-x"]["sending_queue"] == {"num_consumers": 1}
+    assert "sending_queue" not in config["exporters"]["kafka/platform-metrics-k"]
+    assert exporters["otlp_http/tenant-d-metrics-x.0"]["sending_queue"] == {"num_consumers": 1}
+    assert exporters["otlp_http/tenant-d-metrics-own.0"]["sending_queue"] == {"num_consumers": 4}
+
+
+def test_daemon_queues_are_in_a_temporary_volume(tmp_path):
+    exporters = [EXPORTER, {"name": "k", "type": "kafka"}]
+    overlay = {
+        "platformExporters": {"metrics": exporters, "logs": exporters},
+        "collectors": {"logs": {"presets": {"temporaryDiskQueue": {"sizeMiB": 5}}}},
+    }
+    specs = collectors(helm_template(VALUES, values=overlay, tmp_path=tmp_path))
+    daemon, logs = specs["t-daemon"], specs["t-logs"]
+    disk = {**DISK, "queue_size": 200 * 2**20}
+    assert daemon["config"]["exporters"]["otlp_http/platform-logs-x"]["sending_queue"] == disk
+    assert daemon["config"]["exporters"]["otlp_http/platform-metrics-x"]["sending_queue"] == {**disk, "num_consumers": 1}
+    assert "sending_queue" not in daemon["config"]["exporters"]["kafka/platform-logs-k"]
+    # A temporary volume needs no root, unlike a host directory.
+    assert daemon["volumes"] == [{"name": "exporter-queue", "emptyDir": {}}]
+    assert daemon["volumeMounts"] == [{"name": "exporter-queue", "mountPath": "/var/lib/otelcol/queue"}]
+    assert "runAsUser" not in (daemon.get("securityContext") or {})
+    # The host directory wins where both are set.
+    assert logs["config"]["exporters"]["otlp_http/platform-logs-x"]["sending_queue"] == DISK
+    assert "exporter-queue" not in [v["name"] for v in logs["volumes"]]
+
+
+def test_daemon_queues_can_stay_in_memory(tmp_path):
+    overlay = {"collectors": {"daemon": NO_DISK}}
+    daemon = collectors(helm_template(VALUES, values=overlay, tmp_path=tmp_path))["t-daemon"]
+    assert "volumes" not in daemon and "volumeMounts" not in daemon
+    assert "file_storage" not in json.dumps(daemon["config"])
 
 
 @pytest.mark.parametrize("preset", [{"diskQueueMiB": 0}, {"storeCheckpoints": False}])
@@ -254,6 +367,7 @@ def test_platform_monitors_always_deny_file_access(tmp_path):
         ({"tenantMetadata": {"topic": "logs-{tenant|}"}}, "tenantMetadata.topic: unknown modifier ''"),
         ({"tenantHeaders": {"X-Scope-OrgID": "static"}}, "must reference at least one variable"),
         ({"tenantMetadata": {"tenant_header_0": "{tenant}"}}, "is reserved"),
+        ({"tenantMetadata": {"tenant_queue": "{tenant}"}}, "is reserved"),
         ({"tenantDestinations": [{"name": "a", "match": {"nope": "x"}, "exporters": {"logs": [EXPORTER]}}]}, "unknown variable 'nope'"),
         ({"tenantDestinations": [{"name": "a", "exporters": {"logs": [EXPORTER]}}] * 2}, "duplicate name 'a'"),
         ({"tenantDestinations": [{"name": "a", "exporters": {"logs": []}}]}, "at least one exporter"),
@@ -271,3 +385,28 @@ def test_invalid_values_fail(tmp_path, overlay, message):
     result = helm_template(VALUES, values=overlay, tmp_path=tmp_path)
     assert result.returncode != 0
     assert message in result.stderr
+
+
+CONTROL_PLANE = {"key": "node-role.kubernetes.io/control-plane", "operator": "Exists", "effect": "NoSchedule"}
+OTHER = {"key": "dedicated", "operator": "Exists"}
+
+
+@pytest.mark.parametrize("values, daemon, logs", [
+    ({}, [CONTROL_PLANE], [CONTROL_PLANE]),
+    ({"collectors": {"logs": {"presets": {"controlPlaneNodes": {"enabled": False}}}}}, [CONTROL_PLANE], None),
+    # Own tolerations add to it, at both levels, and are kept when it is off.
+    ({"defaultCRConfig": {"tolerations": [OTHER]}}, [OTHER, CONTROL_PLANE], [OTHER, CONTROL_PLANE]),
+    ({"collectors": {"daemon": {"tolerations": [OTHER], "presets": {"controlPlaneNodes": {"enabled": False}}}}}, [OTHER], [CONTROL_PLANE]),
+    # The way to do it before the preset existed.
+    ({"defaultCRConfig": {"tolerations": [CONTROL_PLANE]}}, [CONTROL_PLANE], [CONTROL_PLANE]),
+])
+def test_node_collectors_tolerate_control_plane_nodes(tmp_path, values, daemon, logs):
+    specs = collectors(helm_template(values=values, tmp_path=tmp_path))
+    assert (specs["t-daemon"].get("tolerations"), specs["t-logs"].get("tolerations")) == (daemon, logs)
+
+
+def test_other_collectors_stay_off_control_plane_nodes(tmp_path):
+    specs = collectors(helm_template(values={"collectors": {"extra": {"suffix": "extra", "enabled": True, "mode": "deployment", "config": {
+        "receivers": {"otlp": {"protocols": {"grpc": {}}}}, "exporters": {"debug": {}},
+        "service": {"pipelines": {"logs": {"receivers": ["otlp"], "exporters": ["debug"]}}}}}}}, tmp_path=tmp_path))
+    assert "tolerations" not in specs["t-extra"]

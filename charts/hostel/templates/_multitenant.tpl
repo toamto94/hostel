@@ -91,6 +91,11 @@ does not set `tenantHeaders: false`).
 {{- if and $queueMiB (regexMatch "^otlp(_?http|_grpc)?$" $type) }}
 {{- $exporterConfig = include "opentelemetry-kube-stack.collector.diskQueueExporter" (dict "exporter" $exporterConfig "sizeMiB" $queueMiB) | fromYaml }}
 {{- end }}
+{{- if and (hasSuffix "-metrics" $.kind) (regexMatch "^otlp(_?http|_grpc)?$" $type) (ne (toString (dig "sending_queue" "enabled" true $exporterConfig)) "false") }}
+{{- /* One request at a time keeps the order of samples, which Mimir and Prometheus
+reject out of order by default. The queues of a destination still send in parallel. */}}
+{{- $_ := set $exporterConfig "sending_queue" (mustMergeOverwrite (dict "num_consumers" 1) ($exporterConfig.sending_queue | default dict)) }}
+{{- end }}
 {{- $_ := set $all $exporterName $exporterConfig }}
 {{- $names = append $names $exporterName }}
 {{- end }}
@@ -100,12 +105,26 @@ does not set `tenantHeaders: false`).
 
 {{/*
 Size of the on-disk exporter queues of a collector in MiB, 0 or "" for queues in memory.
-They need the host directory that `storeCheckpoints` mounts.
+They are in the host directory that `storeCheckpoints` mounts, or else in a temporary
+volume of the pod, which needs no root (`temporaryDiskQueue`).
 */}}
 {{- define "opentelemetry-kube-stack.collector.diskQueueMiB" -}}
 {{- $logs := dig "presets" "logsCollection" dict . }}
 {{- if and $logs.enabled $logs.storeCheckpoints }}
 {{- $logs.diskQueueMiB | default 0 }}
+{{- else }}
+{{- include "opentelemetry-kube-stack.collector.temporaryDiskQueueMiB" . }}
+{{- end }}
+{{- end }}
+
+{{/*
+Size of the exporter queues in a temporary volume in MiB, 0 or "" if there is no such
+volume. Collectors with a host directory use that one instead.
+*/}}
+{{- define "opentelemetry-kube-stack.collector.temporaryDiskQueueMiB" -}}
+{{- $presets := .presets | default dict }}
+{{- if not (and (dig "logsCollection" "enabled" false $presets) (dig "logsCollection" "storeCheckpoints" false $presets)) }}
+{{- dig "temporaryDiskQueue" "sizeMiB" 0 $presets }}
 {{- end }}
 {{- end }}
 
@@ -131,6 +150,34 @@ Puts the sending queue of an OTLP exporter on disk. Settings of the exporter win
 {{- /* The default gives up after 5 minutes. No limit would let requests that the
 backend never accepts block the queue forever. */}}
 {{- $_ := set $exporter "retry_on_failure" (mustMergeOverwrite (dict "max_elapsed_time" "1h") ($exporter.retry_on_failure | default dict)) }}
+{{- end }}
+{{- $exporter | toYaml }}
+{{- end }}
+
+{{/*
+Whether a tenant exporter is split over several queues: OTLP exporters with a sending
+queue. Copies of other types may not be safe, e.g. of `file` with one path.
+Returns "true" or "". Args: type, exporter (config).
+*/}}
+{{- define "opentelemetry-kube-stack.splitsTenantQueue" -}}
+{{- if and (regexMatch "^otlp(_?http|_grpc)?$" .type) (ne (toString (dig "sending_queue" "enabled" true .exporter)) "false") }}true{{ end }}
+{{- end }}
+
+{{/*
+Divides the `queue_size` of an exporter by 16, so that it stays the total of all its
+queues. A queue must hold at least one batch, or the collector does not start.
+*/}}
+{{- define "opentelemetry-kube-stack.sixteenthOfQueue" -}}
+{{- $exporter := . }}
+{{- $queue := $exporter.sending_queue | default dict }}
+{{- if or (kindIs "float64" $queue.queue_size) (kindIs "int64" $queue.queue_size) (kindIs "int" $queue.queue_size) }}
+{{- $size := max 1 (div (int64 $queue.queue_size) 16) }}
+{{- $sizer := $queue.sizer | default "requests" }}
+{{- $batch := $queue.batch }}
+{{- if and (kindIs "map" $batch) (eq $sizer (dig "sizer" (ternary $sizer "items" (hasKey $queue "sizer")) $batch)) }}
+{{- $size = max $size (min (int64 $queue.queue_size) (dig "min_size" 8192 $batch | int64)) }}
+{{- end }}
+{{- $_ := set $queue "queue_size" $size }}
 {{- end }}
 {{- $exporter | toYaml }}
 {{- end }}
@@ -377,7 +424,7 @@ Args: collector, values (root values).
 {{- end }}
 {{- end }}
 {{- if and (dig "presets" (printf "tenant%s" (title $signal)) "enabled" false $collector) $hasDestinations }}
-{{- $_ := set $collector "config" (include "opentelemetry-kube-stack.collector.applyTenantConfig" (dict "collector" $collector "signal" $signal "destinations" $values.tenantDestinations "headers" $values.tenantHeaders "metadata" $values.tenantMetadata "tenantNamespaceSelector" $values.tenantNamespaceSelector "tenantNamespaceRegex" $regex) | fromYaml) }}
+{{- $_ := set $collector "config" (include "opentelemetry-kube-stack.collector.applyTenantConfig" (dict "collector" $collector "signal" $signal "destinations" $values.tenantDestinations "headers" $values.tenantHeaders "metadata" $values.tenantMetadata "splitQueues" $values.splitTenantQueues "tenantNamespaceSelector" $values.tenantNamespaceSelector "tenantNamespaceRegex" $regex) | fromYaml) }}
 {{- end }}
 {{- end }}
 {{- $usesDisk := false }}
@@ -598,7 +645,10 @@ Adds the tenant path for a signal (`metrics` or `logs`):
   data to the `routing/tenant-<signal>` connector.
 - `<signal>/tenant-<destination>`: one per `tenantDestinations` entry with
   exporters for the signal (first match wins); splits requests per header value
-  and exports with `tenantHeaders`.
+  and exports with `tenantHeaders`. With `splitTenantQueues`, it hands them to
+  `routing/tenant-<destination>-<signal>` instead, which spreads the tenants by a hash
+  of their name over `<signal>/tenant-<destination>.<0-f>`. Each of these has its own
+  copy of the OTLP exporters and so its own queue; other exporters are shared.
 - `<signal>/tenant-unmatched`: tenant data without a destination (or matching a
   destination without exporters for the signal), counted by a sampled debug
   exporter and dropped.
@@ -647,9 +697,28 @@ Inbound `mt.*` attributes are discarded and the attributes are removed before ex
 {{- if hasPrefix "tenant_header_" $key }}
 {{- fail (printf "tenantMetadata.%s: the prefix 'tenant_header_' is reserved" $key) }}
 {{- end }}
+{{- if eq (lower $key) "tenant_queue" }}
+{{- fail (printf "tenantMetadata.%s: the key 'tenant_queue' is reserved" $key) }}
+{{- end }}
 {{- $_ := set $partitionKeys $key (include "opentelemetry-kube-stack.tenantTemplateExpression" (dict "template" $template "vars" $vars "valuesKey" (printf "tenantMetadata.%s" $key) "attributes" $a)) }}
 {{- end }}
 {{- $metadataKeys := keys $partitionKeys | sortAlpha }}
+{{- /* The first hex digit of the hash names the queue. */}}
+{{- $queueKey := "tenant_queue" }}
+{{- $digits := splitList "" "0123456789abcdef" }}
+{{- $split := false }}
+{{- if .splitQueues }}
+{{- range $destination := .destinations }}
+{{- range $exporter := (get $destination.exporters $signal | default list) }}
+{{- if include "opentelemetry-kube-stack.splitsTenantQueue" (dict "type" $exporter.type "exporter" ($exporter.config | default dict)) }}
+{{- $split = true }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if $split }}
+{{- $_ := set $partitionKeys $queueKey (printf "Substring(MD5(%s[\"mt.tenant\"]), 0, 1)" $a) }}
+{{- end }}
 
 {{- /* Tenant attributes, filter and cleanup. */}}
 {{- $statements := list (printf "delete_matching_keys(%s, \"^mt\\\\.\")" $a) }}
@@ -738,6 +807,37 @@ Inbound `mt.*` attributes are discarded and the attributes are removed before ex
 {{- end }}
 {{- end }}
 {{- $pipeline = printf "%s/tenant-%s" $signal $name }}
+{{- $shared := list }}
+{{- $copied := list }}
+{{- range $exporterName := $exporterNames }}
+{{- $type := splitList "/" $exporterName | first }}
+{{- if and $split (include "opentelemetry-kube-stack.splitsTenantQueue" (dict "type" $type "exporter" (index $config.exporters $exporterName))) }}
+{{- $copied = append $copied $exporterName }}
+{{- else }}
+{{- $shared = append $shared $exporterName }}
+{{- end }}
+{{- end }}
+{{- if $copied }}
+{{- $queueRouting := printf "routing/tenant-%s-%s" $name $signal }}
+{{- $queueRoutes := list }}
+{{- range $digit := $digits }}
+{{- $queuePipeline := printf "%s.%s" $pipeline $digit }}
+{{- $queueExporters := $shared }}
+{{- range $exporterName := $copied }}
+{{- $copy := printf "%s.%s" $exporterName $digit }}
+{{- $copyConfig := include "opentelemetry-kube-stack.sixteenthOfQueue" (deepCopy (index $config.exporters $exporterName)) | fromYaml }}
+{{- $_ := set $config.exporters $copy $copyConfig }}
+{{- $queueExporters = append $queueExporters $copy }}
+{{- end }}
+{{- $_ := set $pipelines $queuePipeline (dict "receivers" (list $queueRouting) "processors" list "exporters" $queueExporters) }}
+{{- $queueRoutes = append $queueRoutes (dict "condition" (printf "otelcol.client.metadata[\"%s\"][0] == \"%s\"" $queueKey $digit) "pipelines" (list $queuePipeline)) }}
+{{- end }}
+{{- range $exporterName := $copied }}
+{{- $_ := unset $config.exporters $exporterName }}
+{{- end }}
+{{- $_ := set $config "connectors" (mustMergeOverwrite ($config.connectors | default dict) (dict $queueRouting (dict "table" $queueRoutes))) }}
+{{- $exporterNames = list $queueRouting }}
+{{- end }}
 {{- $_ := set $pipelines $pipeline (dict "receivers" (list $routing) "processors" $destinationProcessors "exporters" $exporterNames) }}
 {{- end }}
 {{- $routes = append $routes (dict "context" $s.context "condition" (($conditions | sortAlpha | join " and ") | default "true") "pipelines" (list $pipeline)) }}
@@ -755,13 +855,13 @@ Inbound `mt.*` attributes are discarded and the attributes are removed before ex
 
 {{/*
 Applies the fork's node-local Prometheus presets (`presets.prometheus.kubelet`,
-`presets.prometheus.kubeStateMetrics`) on top of the upstream ones. Returns the
-collector config unchanged when neither is enabled.
+`presets.prometheus.kubeStateMetrics`, `presets.prometheus.collectors`) on top of the
+upstream ones. Returns the collector config unchanged when none is enabled.
 */}}
 {{- define "opentelemetry-kube-stack.collector.applyMultiTenantPrometheusPresets" -}}
 {{- $collector := .collector }}
 {{- $prom := dig "presets" "prometheus" (dict) $collector }}
-{{- range $preset := list "kubelet" "kubeStateMetrics" }}
+{{- range $preset := list "kubelet" "kubeStateMetrics" "collectors" }}
 {{- if and (dig $preset "enabled" false $prom) (ne ($collector.mode | default "deployment") "daemonset") }}
 {{- fail (printf "collector %q: presets.prometheus.%s requires `mode: daemonset`" ($collector.suffix | default "unnamed") $preset) }}
 {{- end }}
@@ -774,6 +874,10 @@ collector config unchanged when neither is enabled.
 {{- $_ := set $ksm "namespace" ($ksm.namespace | default .kubeStateMetricsNamespace) }}
 {{- $_ := set $ksm "labelSelector" ($ksm.labelSelector | default (printf "app.kubernetes.io/name=kube-state-metrics,app.kubernetes.io/instance=%s" .Release.Name)) }}
 {{- $_ := set $collector "config" (include "opentelemetry-kube-stack.collector.applyPrometheusScrapeConfig" (dict "collector" $collector "configTemplate" "opentelemetry-kube-stack.collector.prometheusKubeStateMetricsConfig" "receiverName" "prometheus/kube_state_metrics") | fromYaml) }}
+{{- end }}
+{{- if (dig "collectors" "enabled" false $prom) }}
+{{- $_ := set $prom.collectors "namespace" .namespace }}
+{{- $_ := set $collector "config" (include "opentelemetry-kube-stack.collector.applyPrometheusScrapeConfig" (dict "collector" $collector "configTemplate" "opentelemetry-kube-stack.collector.prometheusCollectorsConfig" "receiverName" "prometheus/collectors") | fromYaml) }}
 {{- end }}
 {{- $collector.config | toYaml }}
 {{- end }}
@@ -854,6 +958,49 @@ receivers:
 {{- end }}
 
 {{/*
+The own metrics of the collectors on the local node. They contain the only counters of
+dropped data. The operator names the port `metrics` and labels the pods.
+*/}}
+{{- define "opentelemetry-kube-stack.collector.prometheusCollectorsConfig" -}}
+{{- $cfg := dig "presets" "prometheus" "collectors" (dict) . }}
+receivers:
+  prometheus/collectors:
+    config:
+      scrape_configs:
+        - job_name: hostel-collector
+          scrape_interval: {{ dig "scrapeInterval" "30s" $cfg }}
+          scrape_timeout: {{ dig "scrapeTimeout" "10s" $cfg }}
+          kubernetes_sd_configs:
+            - role: pod
+              namespaces:
+                names:
+                  - {{ $cfg.namespace | quote }}
+              selectors:
+                - role: pod
+                  field: "spec.nodeName=${env:OTEL_K8S_NODE_NAME}"
+                  label: "app.kubernetes.io/component=opentelemetry-collector,app.kubernetes.io/managed-by=opentelemetry-operator"
+          relabel_configs:
+            - source_labels: [__meta_kubernetes_pod_container_port_name]
+              regex: metrics
+              action: keep
+            - source_labels: [__meta_kubernetes_pod_phase]
+              regex: Running
+              action: keep
+            - source_labels: [__meta_kubernetes_namespace]
+              target_label: namespace
+            - source_labels: [__meta_kubernetes_pod_name]
+              target_label: pod
+            - source_labels: [__meta_kubernetes_pod_node_name]
+              target_label: node
+          metric_relabel_configs:
+            # Its random `service_instance_id` would replace `instance` and start new series
+            # after every restart.
+            - source_labels: [__name__]
+              regex: target_info
+              action: drop
+{{- end }}
+
+{{/*
 Returns the `platformMonitors.label` ("key=value") as a map with `key` and `value`.
 */}}
 {{- define "opentelemetry-kube-stack.platformMonitorsLabel" -}}
@@ -905,4 +1052,16 @@ monitor; `job` is already the service name at that point.
 )) }}
 {{- end }}
 {{- $collector | toYaml }}
+{{- end }}
+
+{{/*
+Tolerations of a collector: its own (or those of defaultCRConfig), plus the control
+plane taint with `presets.controlPlaneNodes`, so that own tolerations do not replace it.
+*/}}
+{{- define "opentelemetry-kube-stack.collector.tolerations" -}}
+{{- $tolerations := .tolerations | default list }}
+{{- if dig "presets" "controlPlaneNodes" "enabled" false . }}
+{{- $tolerations = append $tolerations (dict "key" "node-role.kubernetes.io/control-plane" "operator" "Exists" "effect" "NoSchedule") | uniq }}
+{{- end }}
+{{- toYaml $tolerations }}
 {{- end }}

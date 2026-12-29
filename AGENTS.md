@@ -4,9 +4,9 @@ Instructions for AI coding agents (and humans) working on this repository.
 
 ## Start here
 
-1. Read `docs/multi-tenant-work-log.md`, section "Resume here": current state,
-   next action, open gaps and decisions waiting for the maintainer.
-2. Read the sections it points to before changing anything.
+1. Read `docs/design.md`: current state, design and open decisions.
+2. Look through the newest files in `docs/work-log` (`ls -r`), and read those about the
+   part you want to change.
 
 ## Project principles
 
@@ -25,9 +25,11 @@ Instructions for AI coding agents (and humans) working on this repository.
   Explain the approach briefly before larger changes.
 - Verify claims with tools or sources (collector source, rendered output,
   real binaries) before stating them; say clearly what is untested.
-- Keep `values.yaml` comments slim; put details in the work log.
-- After each meaningful step: update the work log ("Resume here", decisions,
-  session history with actual validation results), then commit.
+- Keep `values.yaml` comments slim; put details in `docs/design.md`.
+- Every change adds its own file to `docs/work-log`, with decisions and actual validation
+  results (rules: `docs/work-log/README.md`). Never add to the file of another change,
+  because that makes parallel pull requests conflict. Update `docs/design.md` only if the
+  change makes it wrong.
 
 ## Repository layout and fork rules
 
@@ -46,7 +48,7 @@ Instructions for AI coding agents (and humans) working on this repository.
   `charts/hostel/README.md.gotmpl` (user-facing prose) and the `# --` comments
   in `values.yaml` (slim), then run
   `helm-docs --chart-search-root charts --chart-to-generate charts/hostel --skip-version-footer`.
-  Design details belong in the work log.
+  Design details belong in `docs/design.md`.
 - New values need `values.schema.json` entries; edit the schema with targeted
   changes (do not reformat the whole file).
 - `git diff upstream main` shows the complete fork delta.
@@ -61,7 +63,7 @@ helm lint charts/hostel
 Tools: Helm 3, helm-docs (chart README), Python 3 with PyYAML (ad hoc render checks), optionally Go
 (in-process Kafka broker for tests), and the `otelcol-contrib` release binary
 matching `defaultCRConfig.image` for config validation. See "Local validation
-recipe" in the work log.
+recipe" in `docs/design.md`.
 
 ## Tests
 
@@ -90,13 +92,11 @@ explicit go-ahead. Merging never publishes anything.
 1. In a pull request, set `version` in `charts/hostel/Chart.yaml` (semantic
    versioning; before 1.0 a breaking change raises the minor version), regenerate
    the chart README, update `VERSION` in `docs/operations.md` and complete
-   `UPGRADING.md`. The first release uses the existing `0.1.0`.
+   `UPGRADING.md`.
 2. After the merge, wait until `tests` and `e2e` have passed on `main`.
 3. Start the `release` workflow on `main` (Actions > release > Run workflow) and
    enter the version. It pushes the chart to `oci://ghcr.io/toamto94/charts/hostel`
    and creates the tag `v<version>` with a GitHub release.
-4. First release only: check that the package is public (package settings > Change
-   visibility), because the documented defaults differ. This cannot be undone.
 
 A published version is never replaced; publish a new one instead.
 

@@ -115,6 +115,11 @@ tenantDestinations: []
 #             brokers: [kafka.example.com:9092]
 #             logs: {topic_from_metadata_key: topic}
 
+# -- Spreads the tenants of a destination over 16 queues by a hash of the tenant name,
+# so that a tenant sending too much delays only the tenants in its own queue. Applies
+# to OTLP exporters; their `queue_size` is the total of the 16 queues.
+splitTenantQueues: true
+
 # -- Default resource attributes applied to every collector pipeline (as a
 # `resource/global` processor) and merged into the Instrumentation CR's
 # `resource.resourceAttributes`. Also added to each collector's and the OpAMP
@@ -262,7 +267,14 @@ defaultCRConfig:
   upgradeStrategy: automatic
 
   # -- Configuration options for the collector
-  config: {}
+  # @default -- the collector's own metrics on port 8888 of the pod
+  config:
+    service:
+      telemetry:
+        metrics:
+          # The operator's webhook would add this too, but not during a first install.
+          readers:
+            - pull: {exporter: {prometheus: {host: 0.0.0.0, port: 8888}}}
   # receivers:
   #   otlp:
   #     protocols:
@@ -613,6 +625,10 @@ defaultCRConfig:
     # -- Adds the tenant logs pipelines exporting to `tenantDestinations`.
     tenantLogs:
       enabled: false
+    # -- Lets the collector run on control plane nodes, by adding their usual `NoSchedule`
+    # taint to `tolerations`.
+    controlPlaneNodes:
+      enabled: false
     # -- Configures the collector to collect logs.
     # Adds the file_log receiver to the logs pipeline
     # and adds the necessary volumes and volume mounts.
@@ -631,6 +647,11 @@ defaultCRConfig:
       # -- The maximum bytes size of the recombined field.
       # Once the size exceeds the limit, all received entries of the source will be combined and flushed.
       maxRecombineLogSize: 102400
+    # -- Puts the queues of the OTLP exporters on disk, in a temporary volume of the pod.
+    # `sizeMiB` is the limit per backend and signal; 0 keeps the queues in memory. Ignored
+    # with `logsCollection.storeCheckpoints`, see `logsCollection.diskQueueMiB`.
+    temporaryDiskQueue:
+      sizeMiB: 0
     # -- Configures the collector to collect host metrics.
     # Adds the host_metrics receiver to the metrics pipeline
     # and adds the necessary volumes and volume mounts.
@@ -814,6 +835,12 @@ defaultCRConfig:
         portName: http
         scrapeInterval: 30s
         scrapeTimeout: 10s
+      # -- Scrapes the collectors' own metrics, such as the counters of dropped data, from
+      # the collectors on the same node. Enable it on one DaemonSet only.
+      collectors:
+        enabled: false
+        scrapeInterval: 30s
+        scrapeTimeout: 10s
     resourceDetection:
       env:
         enabled: false
@@ -860,6 +887,10 @@ collectors:
     # Mutually exclusive with `presets.prometheus.*`, which this chart uses by default.
     scrape_configs_file: ""
     presets:
+      controlPlaneNodes:
+        enabled: true
+      temporaryDiskQueue:
+        sizeMiB: 200
       platformMetrics:
         enabled: true
       tenantMetrics:
@@ -889,6 +920,8 @@ collectors:
         kubelet:
           enabled: true
         kubeStateMetrics:
+          enabled: true
+        collectors:
           enabled: true
         podAnnotations:
           enabled: true
@@ -978,6 +1011,8 @@ collectors:
       requests: {cpu: 100m, memory: 256Mi}
       limits: {memory: 512Mi}
     presets:
+      controlPlaneNodes:
+        enabled: true
       platformLogs:
         enabled: true
       tenantLogs:

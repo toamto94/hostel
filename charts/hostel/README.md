@@ -126,8 +126,8 @@ prometheus:
   collector. ServiceMonitors with credentials from a Secret do not work, because
   the target allocator may not read Secrets. It logs a "secrets is forbidden"
   error from time to time, which is harmless.
-- Pods on nodes without a `daemon` collector, by default control plane nodes, are
-  not scraped.
+- Pods on nodes without a `daemon` collector (nodes with a taint other than the control
+  plane's) are not scraped.
 - Requires Kubernetes 1.30 or later. Further settings of the target allocator go
   in `collectors.daemon.targetAllocator`.
 
@@ -147,30 +147,86 @@ this for busy nodes. The other settings follow from the limit:
 - **Container logs** wait in a queue on the node's disk, so other tenants are not
   delayed and a restart of the collector loses nothing from the queue. This applies
   to OTLP exporters (`otlp_http`, `otlp_grpc`) of the `logs` collector.
-- **Everything else** (metrics, pushed data, events, other exporter types) waits in
-  memory. A long outage can fill it, and then data of all tenants is refused.
+- **Metrics, pushed data and events** of the `daemon` collector also wait on disk, but in
+  a temporary volume of the pod (`emptyDir`), so that this collector needs no root. The
+  data survives a crash of the collector, but not the deletion of the pod, for example by
+  an upgrade during the outage.
+- **Other exporter types** wait in memory. A long outage can fill it, and then data of all
+  tenants is refused.
 
-The queue needs no PersistentVolume or StorageClass. It is in `/var/lib/otelcol/queue`
-on the node, next to the read offsets.
+No PersistentVolume or StorageClass is needed. The container logs are in
+`/var/lib/otelcol/queue` on the node, next to the read offsets.
 
-- **Free disk:** up to 1000 MiB per log backend on each node, plus about 10%. With one
-  platform backend and three tenant destinations, keep about 4.5 GB free. The space is
-  released when the queue has drained.
+For the `daemon` collector:
+
+- **Limit:** `collectors.daemon.presets.temporaryDiskQueue.sizeMiB`, 200 MiB per backend
+  and signal (metrics and logs count separately); 0 keeps the queues in memory. A
+  destination's tenants get a sixteenth each, 12.5 MiB, see below. In a test with short
+  labels that held about 130000 data points, or 65 minutes for a tenant with 1000 series
+  per node scraped every 30 seconds. Longer labels need more space.
+- **Free disk:** up to 25% more than the limit for a tenant destination. With one platform
+  backend and three destinations for both signals, keep about 2 GB free. It counts as
+  ephemeral storage of the pod: a node that runs out of disk evicts pods, and the waiting
+  data is lost.
+- **Old samples:** Mimir rejects samples that are more than about an hour older than the
+  newest of the tenant, unless `out_of_order_time_window` is set.
+
+For container logs:
+
+- **Free disk:** up to 1000 MiB per log backend on each node, plus about 10% for the
+  platform backend and 25% for a tenant destination. With one platform backend and
+  three tenant destinations, keep about 5.5 GB free. The space is released when the
+  queue has drained.
 - **Limit:** `collectors.logs.presets.logsCollection.diskQueueMiB`; 0 keeps the queue in
   memory. A `sending_queue.queue_size` in an exporter's `config` replaces the limit for
-  that exporter.
-- **Queue full:** new logs for that backend are dropped and counted in
+  that exporter. Tenants get a sixteenth of the limit each, see below.
+- **Queue full:** new logs for that queue are dropped and counted in
   `otelcol_exporter_enqueue_failed_log_records`. If the disk itself is full, most
   waiting logs are lost, so keep the limit below the free space.
 - **Long outages:** a request is given up after one hour of retries
-  (`retry_on_failure.max_elapsed_time`). Up to 10 requests per backend are retried at a
+  (`retry_on_failure.max_elapsed_time`). Up to 10 requests per queue are retried at a
   time; the others wait without a time limit.
 - **Lost node:** logs that wait on its disk are lost with it.
 - **Renamed or removed exporters** leave their queue file behind. Delete it by hand.
 
+### When one tenant sends too much
+
+The tenants of a destination are spread over 16 queues by a hash of the `tenant`
+variable. A tenant that sends more than the backend accepts fills only its own queue.
+New tenants need no config change. This applies to OTLP exporters;
+`splitTenantQueues: false` goes back to one queue.
+
+- **Shared queues:** two tenants have a 1 in 16 chance of using the same queue, and then
+  still delay each other. The exporter name ends in the queue, the first digit of the
+  MD5: `printf id001 | md5sum | cut -c1` prints `d` for
+  `otlp_http/tenant-dev-dc1-logs-loki.d`. To separate a tenant for good, give it its own
+  entry in `tenantDestinations`, before the others.
+- **Queue size:** the limit is the total, so each queue of a destination has a sixteenth:
+  62.5 MiB of container logs by default. While the backend is down, a tenant that logs
+  1 MB/s on a node loses new logs after about a minute. Raise `diskQueueMiB` if that is
+  too short. Without a `queue_size`, each queue in memory holds 1000 requests.
+- **Rate and series limits** belong in the backend, because the Collector has none per
+  tenant. Loki and Mimir have them. Rejected data (status 429) is retried and waits in
+  the tenant's queue. Mimir drops series above its series limit without a retry.
+- **Order of metrics:** each metrics queue, also that of a platform backend, sends one request at a time (`num_consumers: 1`),
+  because Mimir rejects samples that arrive out of order.
+- **Not separated:** the memory and CPU of the collector, which all tenants on a node use.
+
 The `metrics` and `logs` pipelines, which only print a summary with the `debug`
 exporter, are left out when a platform or tenant path replaces them. Give such a
 pipeline another exporter to keep it.
+
+### Alerts for lost data
+
+The `daemon` collector scrapes the metrics of all collectors on its node (job
+`hostel-collector`) and sends them to `platformExporters.metrics`, including the
+counters of dropped data. Example alerts:
+[docs/alerts.yaml](https://github.com/toamto94/hostel/blob/main/docs/alerts.yaml).
+
+For this, every pod in the cluster can read the collectors' metrics on port 8888
+without a login. They contain counters and the names of your destinations, but no
+collected data. Use a NetworkPolicy if tenants must not see them. To switch the scrape
+off, set `collectors.daemon.presets.prometheus.collectors.enabled: false`.
 
 ## Permissions
 
@@ -209,19 +265,19 @@ collector logs `failed to verify certificate`.
 
 ## Limitations
 
-- All tenants on a node share the memory of its collectors. If a metrics backend is
-  down for long, its waiting data can fill that memory, and then metrics and pushed
-  data of all tenants are refused until there is room again (see "Overload").
+- All tenants on a node share the memory and CPU of its collectors. Exporters that cannot
+  wait on disk (not OTLP) can fill the memory while their backend is down, and then new
+  data of all tenants is refused until there is room again (see "Overload").
 - The operator webhook certificate is self-signed and expires after 365 days;
   every `helm upgrade` renews it. If cert-manager is installed, set
   `opentelemetry-operator.admissionWebhooks.certManager.enabled: true` instead.
 - Requires the contrib Collector image, version 0.164 or later
   (`partitioning` processor).
-- Header and metadata templates cannot change case.
 - Tenant attribution of scraped metrics relies on the `namespace` label.
 
 Design decisions, validation evidence and open work:
-[docs/multi-tenant-work-log.md](https://github.com/toamto94/hostel/blob/main/docs/multi-tenant-work-log.md).
+[docs/design.md](https://github.com/toamto94/hostel/blob/main/docs/design.md) and
+[docs/work-log](https://github.com/toamto94/hostel/tree/main/docs/work-log).
 
 ## Requirements
 
@@ -254,6 +310,7 @@ Design decisions, validation evidence and open work:
 | collectors.daemon.presets.annotationDiscovery.logs.enabled | bool | `false` |  |
 | collectors.daemon.presets.annotationDiscovery.metrics.enabled | bool | `false` |  |
 | collectors.daemon.presets.clusterMetrics.enabled | bool | `false` |  |
+| collectors.daemon.presets.controlPlaneNodes.enabled | bool | `true` |  |
 | collectors.daemon.presets.hostMetrics.enabled | bool | `false` |  |
 | collectors.daemon.presets.kubeletMetrics.enabled | bool | `false` |  |
 | collectors.daemon.presets.kubernetesAttributes.enabled | bool | `true` |  |
@@ -262,18 +319,20 @@ Design decisions, validation evidence and open work:
 | collectors.daemon.presets.platformLogs.enabled | bool | `true` |  |
 | collectors.daemon.presets.platformMetrics.enabled | bool | `true` |  |
 | collectors.daemon.presets.prometheus.cadvisor.enabled | bool | `true` |  |
+| collectors.daemon.presets.prometheus.collectors.enabled | bool | `true` |  |
 | collectors.daemon.presets.prometheus.kubeStateMetrics.enabled | bool | `true` |  |
 | collectors.daemon.presets.prometheus.kubelet.enabled | bool | `true` |  |
 | collectors.daemon.presets.prometheus.nodeExporter.enabled | bool | `true` |  |
 | collectors.daemon.presets.prometheus.podAnnotations.enabled | bool | `true` |  |
 | collectors.daemon.presets.resourceDetection.env.enabled | bool | `true` |  |
 | collectors.daemon.presets.resourceDetection.k8s_api.enabled | bool | `true` |  |
+| collectors.daemon.presets.temporaryDiskQueue.sizeMiB | int | `200` |  |
 | collectors.daemon.presets.tenantLogs.enabled | bool | `true` |  |
 | collectors.daemon.presets.tenantMetrics.enabled | bool | `true` |  |
 | collectors.daemon.resources | object | `{"limits":{"memory":"512Mi"},"requests":{"cpu":"100m","memory":"256Mi"}}` | The memory limit also sets GOMEMLIMIT (80%) and the `memory_limiter` thresholds. No CPU limit, because throttling delays exports and fills the queues. |
 | collectors.daemon.scrape_configs_file | string | `""` | A scrape config file loaded into the daemon collector's prometheus receiver. Mutually exclusive with `presets.prometheus.*`, which this chart uses by default. |
 | collectors.daemon.suffix | string | `"daemon"` |  |
-| collectors.logs | object | `{"config":{"exporters":{"debug":{}},"processors":{"memory_limiter":{"check_interval":"1s","limit_percentage":75,"spike_limit_percentage":25},"queue_batch":{"batch":{"flush_timeout":"1s","max_size":1500,"min_size":1000}},"resource/hostname":{"attributes":[{"action":"insert","from_attribute":"k8s.node.name","key":"host.name"}]},"resourcedetection/env":{"override":false,"timeout":"2s"}},"service":{"pipelines":{"logs":{"exporters":["debug"],"processors":["memory_limiter","resourcedetection/env","resource/hostname","queue_batch"],"receivers":[]}}}},"enabled":true,"mode":"daemonset","presets":{"kubernetesAttributes":{"enabled":true},"logsCollection":{"diskQueueMiB":1000,"enabled":true,"includeCollectorLogs":false,"storeCheckpoints":true},"platformLogs":{"enabled":true},"resourceDetection":{"env":{"enabled":true},"k8s_api":{"enabled":true}},"tenantLogs":{"enabled":true}},"resources":{"limits":{"memory":"512Mi"},"requests":{"cpu":"100m","memory":"256Mi"}},"suffix":"logs"}` | Container log files of each node. Separate from `daemon` so log volume cannot starve metrics, and only this collector runs as root (to read /var/log/pods and store read offsets on the host). |
+| collectors.logs | object | `{"config":{"exporters":{"debug":{}},"processors":{"memory_limiter":{"check_interval":"1s","limit_percentage":75,"spike_limit_percentage":25},"queue_batch":{"batch":{"flush_timeout":"1s","max_size":1500,"min_size":1000}},"resource/hostname":{"attributes":[{"action":"insert","from_attribute":"k8s.node.name","key":"host.name"}]},"resourcedetection/env":{"override":false,"timeout":"2s"}},"service":{"pipelines":{"logs":{"exporters":["debug"],"processors":["memory_limiter","resourcedetection/env","resource/hostname","queue_batch"],"receivers":[]}}}},"enabled":true,"mode":"daemonset","presets":{"controlPlaneNodes":{"enabled":true},"kubernetesAttributes":{"enabled":true},"logsCollection":{"diskQueueMiB":1000,"enabled":true,"includeCollectorLogs":false,"storeCheckpoints":true},"platformLogs":{"enabled":true},"resourceDetection":{"env":{"enabled":true},"k8s_api":{"enabled":true}},"tenantLogs":{"enabled":true}},"resources":{"limits":{"memory":"512Mi"},"requests":{"cpu":"100m","memory":"256Mi"}},"suffix":"logs"}` | Container log files of each node. Separate from `daemon` so log volume cannot starve metrics, and only this collector runs as root (to read /var/log/pods and store read offsets on the host). |
 | collectors.logs.resources | object | `{"limits":{"memory":"512Mi"},"requests":{"cpu":"100m","memory":"256Mi"}}` | The memory limit also sets GOMEMLIMIT (80%) and the `memory_limiter` thresholds. No CPU limit, because throttling delays exports and fills the queues. |
 | commonLabels | object | `{}` | Labels applied to all first-party resources rendered by this chart. Chart-required labels and selectors always take precedence over these values. |
 | coreDns | object | disabled (`enabled: false`), see [values.yaml](./values.yaml) | Component scraping coreDns. Use either this or kubeDns |
@@ -286,7 +345,7 @@ Design decisions, validation evidence and open work:
 | defaultCRConfig.autoscaler | object | `{}` | Autoscaler configuration for the collector |
 | defaultCRConfig.clusterRoleBinding | object | `{"clusterRoleName":"","enabled":true}` | Configuration for cluster role binding |
 | defaultCRConfig.command | list | `[]` | Command to override the collector's entrypoint |
-| defaultCRConfig.config | object | `{}` | Configuration options for the collector |
+| defaultCRConfig.config | object | the collector's own metrics on port 8888 of the pod | Configuration options for the collector |
 | defaultCRConfig.configmaps | list | `[]` | Config maps for the collector |
 | defaultCRConfig.daemonSetUpdateStrategy | object | `{}` | Update strategy for the DaemonSet collector |
 | defaultCRConfig.deploymentUpdateStrategy | object | `{}` | Update strategy for the Deployment collector |
@@ -314,6 +373,7 @@ Design decisions, validation evidence and open work:
 | defaultCRConfig.ports | list | `[]` | Ports configuration for the collector The operator automatically calculates ports for known receivers and exporters Set any custom ports here. |
 | defaultCRConfig.presets.annotationDiscovery | object | `{"logs":{"enabled":false},"metrics":{"enabled":false}}` | Configures the collector to collect logs and metrics from pods with specific annotations. This preset can not be used together with the `logsCollection` preset. Adds the receiver_creator receiver to the logs and metrics pipelines and adds the necessary rules to ClusterRole. Best used with mode = daemonset. See https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/main/receiver/receivercreator/README.md#generate-receiver-configurations-from-provided-hints for details on the receiver. |
 | defaultCRConfig.presets.clusterMetrics | object | `{"enabled":false}` | Configures the Kubernetes Cluster Receiver to collect cluster-level metrics. Adds the k8s_cluster receiver to the metrics pipeline and adds the necessary rules to ClusteRole. Best used with mode = deployment or statefulset. MUST be used by a collector with a single replica. See https://opentelemetry.io/docs/kubernetes/collector/components/#kubernetes-cluster-receiver for details on the receiver. |
+| defaultCRConfig.presets.controlPlaneNodes | object | `{"enabled":false}` | Lets the collector run on control plane nodes, by adding their usual `NoSchedule` taint to `tolerations`. |
 | defaultCRConfig.presets.hostMetrics | object | `{"enabled":false}` | Configures the collector to collect host metrics. Adds the host_metrics receiver to the metrics pipeline and adds the necessary volumes and volume mounts. Best used with mode = daemonset. See https://opentelemetry.io/docs/kubernetes/collector/components/#host-metrics-receiver for details on the receiver. |
 | defaultCRConfig.presets.kubeletMetrics | object | `{"enabled":false}` | Configures the collector to collect node, pod, and container metrics from the API server on a kubelet.. Adds the kubelet_stats receiver to the metrics pipeline and adds the necessary rules to ClusteRole. Best used with mode = daemonset. See https://opentelemetry.io/docs/kubernetes/collector/components/#kubeletstats-receiver for details on the receiver. |
 | defaultCRConfig.presets.kubeletTLS | object | `{"caFile":"","insecureSkipVerify":true}` | How the presets that read from the kubelet check its certificate. By default they do not, because most clusters use self-signed kubelet certificates. Set `insecureSkipVerify: false` if a cluster CA signs them, and `caFile` if that is not the CA in the service account. |
@@ -342,6 +402,7 @@ Design decisions, validation evidence and open work:
 | defaultCRConfig.presets.prometheus.cadvisor.port | int | `10250` | Port where the kubelet HTTPS endpoint serves /metrics/cadvisor. |
 | defaultCRConfig.presets.prometheus.cadvisor.scrapeInterval | string | `"30s"` | Scrape interval, as a duration string accepted by Prometheus (e.g. "30s", "1m"). |
 | defaultCRConfig.presets.prometheus.cadvisor.scrapeTimeout | string | `"10s"` | Scrape timeout, as a duration string accepted by Prometheus. |
+| defaultCRConfig.presets.prometheus.collectors | object | `{"enabled":false,"scrapeInterval":"30s","scrapeTimeout":"10s"}` | Scrapes the collectors' own metrics, such as the counters of dropped data, from the collectors on the same node. Enable it on one DaemonSet only. |
 | defaultCRConfig.presets.prometheus.kubeStateMetrics | object | `{"enabled":false,"labelSelector":"","namespace":"","portName":"http","scrapeInterval":"30s","scrapeTimeout":"10s"}` | Scrapes kube-state-metrics from the collector on its node only. Empty `namespace` and `labelSelector` target the kube-state-metrics installed by this chart. |
 | defaultCRConfig.presets.prometheus.kubelet | object | `{"enabled":false,"port":10250,"scrapeInterval":"30s","scrapeTimeout":"10s"}` | Scrapes the local kubelet's own `/metrics` (e.g. `kubelet_volume_stats_*`). |
 | defaultCRConfig.presets.prometheus.nodeExporter | object | `{"enabled":false,"port":9100,"scrapeInterval":"30s","scrapeTimeout":"10s"}` | Scrapes a Prometheus Node Exporter on the local node via a static_config targeting `${OTEL_K8S_NODE_IP}:<port>`. Adds a `prometheus/node_exporter` receiver. |
@@ -356,6 +417,7 @@ Design decisions, validation evidence and open work:
 | defaultCRConfig.presets.resourceDetection.env.enabled | bool | `false` |  |
 | defaultCRConfig.presets.resourceDetection.gcp.enabled | bool | `false` |  |
 | defaultCRConfig.presets.resourceDetection.k8s_api.enabled | bool | `false` |  |
+| defaultCRConfig.presets.temporaryDiskQueue | object | `{"sizeMiB":0}` | Puts the queues of the OTLP exporters on disk, in a temporary volume of the pod. `sizeMiB` is the limit per backend and signal; 0 keeps the queues in memory. Ignored with `logsCollection.storeCheckpoints`, see `logsCollection.diskQueueMiB`. |
 | defaultCRConfig.presets.tenantLogs | object | `{"enabled":false}` | Adds the tenant logs pipelines exporting to `tenantDestinations`. |
 | defaultCRConfig.presets.tenantMetrics | object | `{"enabled":false}` | Adds the tenant metrics pipelines exporting to `tenantDestinations`. |
 | defaultCRConfig.priorityClassName | string | `""` | Priority class name for the collector |
@@ -455,6 +517,7 @@ Design decisions, validation evidence and open work:
 | resourceAttributes | object | `{}` | Default resource attributes applied to every collector pipeline (as a `resource/global` processor) and merged into the Instrumentation CR's `resource.resourceAttributes`. Also added to each collector's and the OpAMP Bridge's own `OTEL_RESOURCE_ATTRIBUTES`; a `k8s.cluster.name` set here takes precedence over `clusterName`. Override per collector via `collectors.<name>.resourceAttributes`. |
 | resourceAttributesAction | string | `"upsert"` | Action of the `resource/global` processor for `resourceAttributes`: `upsert` (default) sets the value on all the telemetry; `insert` sets it only when the telemetry doesn't already have the attribute, as a default. Override per collector via `collectors.<name>.resourceAttributesAction`. |
 | rewriteDeprecatedComponentNames | bool | `true` | Rewrite deprecated component names (e.g. k8sattributes -> k8s_attributes processor, hostmetrics -> host_metrics receiver) in the generated config. Set to false if using older Collector images that do not recognize the new names. |
+| splitTenantQueues | bool | `true` | Spreads the tenants of a destination over 16 queues by a hash of the tenant name, so that a tenant sending too much delays only the tenants in its own queue. Applies to OTLP exporters; their `queue_size` is the total of the 16 queues. |
 | tenantDestinations | list | `[]` | Destinations for tenant data, used by collectors with `presets.tenantMetrics` / `presets.tenantLogs`. The first entry whose `match` (variable: value or list of values; empty matches all) fits the data receives it; tenant data without a match, or matching an entry without exporters for its signal, is dropped and counted by the `debug/tenant-unmatched` exporter. Exporters are listed per signal and become `<type>/tenant-<destination>-<signal>-<name>`; with `tenantHeaders`, `config.auth` and `config.wal` are not supported unless the exporter sets `tenantHeaders: false` (required for exporters without HTTP/gRPC auth, e.g. `kafka`). |
 | tenantHeaders | object | `{"X-Scope-OrgID":"{tenant}"}` | Request headers for tenant data (all signals), as templates over the tenant variables. Each request holds data with a single set of header values. The modifiers `upper` and `lower` change the case, also in `tenantMetadata`. |
 | tenantMetadata | object | `{}` | Request metadata for tenant data (all signals), as templates over the tenant variables, for exporters that read client metadata, e.g. Kafka `logs.topic_from_metadata_key: topic`. |

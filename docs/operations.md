@@ -12,6 +12,7 @@ examples use namespaces like `id001-shop-dev-dc1`: tenant `id001`, environment
 - [Upgrade and uninstall](#upgrade-and-uninstall)
 - [Add a tenant](#add-a-tenant)
 - [Remove a tenant](#remove-a-tenant)
+- [Get alerts for lost data](#get-alerts-for-lost-data)
 - [Find missing data](#find-missing-data)
 
 ## Install
@@ -23,7 +24,7 @@ examples use namespaces like `id001-shop-dev-dc1`: tenant `id001`, environment
 - A backend for each destination that accepts OTLP, such as Mimir for metrics and
   Loki for logs. hostel does not install backends.
 - A namespace naming rule that tells tenants apart. Everything else depends on it.
-- About 1.1 GB of free disk per log backend on every node, below `/var/lib/otelcol`.
+- About 1.3 GB of free disk per log backend on every node, below `/var/lib/otelcol`.
   Container logs wait there while a backend is down, see "When a backend is down" in
   the chart README.
 - If the cluster enforces Pod Security Standards, the `hostel` namespace needs the
@@ -71,12 +72,23 @@ platformExporters:
 Use `config.headers` in `tenantDestinations` too. `config.auth` does not work
 there together with `tenantHeaders`.
 
-Collectors run on every node without a taint. To include control plane nodes:
+Collectors run on every node without a taint and on control plane nodes with the usual
+taint `node-role.kubernetes.io/control-plane:NoSchedule`. There they request 200m CPU
+and 512 MiB of memory in total, and the queue for container logs may share a disk with
+etcd. To leave the control plane nodes out:
+
+```yaml
+collectors:
+  daemon: {presets: {controlPlaneNodes: {enabled: false}}}
+  logs: {presets: {controlPlaneNodes: {enabled: false}}}
+```
+
+For nodes with other taints, add them; this does not change the control plane setting:
 
 ```yaml
 defaultCRConfig:
   tolerations:
-    - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+    - {key: dedicated, operator: Exists, effect: NoSchedule}
 ```
 
 ### 2. Install the chart
@@ -106,7 +118,9 @@ them afterwards. That takes a few seconds, or up to about three minutes if hoste
 was uninstalled just before, because the new operator waits for the old one's lease.
 
 Then look in the platform backend for the metric `up`. It should be 1 for the jobs
-`node-exporter`, `kubelet` and `cadvisor` on every node with a collector.
+`node-exporter`, `kubelet` and `cadvisor` on every node with a collector, and for
+`hostel-collector` once per collector pod. Some backends put the namespace in front
+of the job name, for example `hostel/hostel-collector`.
 
 Only log lines written after the installation are collected.
 
@@ -253,6 +267,39 @@ matches counts as a platform namespace, and its data goes to the platform
 backends. For the same reason, retire an environment by removing its destination
 first, and shorten the pattern only when its namespaces are gone.
 
+## Get alerts for lost data
+
+The collectors count the data they drop, and hostel sends these counters to the
+platform metrics backend (`platformExporters.metrics`). Example alerts are in
+[alerts.yaml](alerts.yaml). Download the file and load it there, for Mimir with:
+
+```console
+mimirtool rules load alerts.yaml --address=https://mimir-platform.example.com --id=<platform tenant>
+```
+
+| Alert | Meaning |
+| --- | --- |
+| `HostelBackendRefusesData` | Data was **lost**: the backend refused it or was down for too long. |
+| `HostelQueueFull` | Data was **lost**: too much was waiting for the backend. |
+| `HostelTenantWithoutDestination` | Tenant data is **dropped**, because no entry in `tenantDestinations` matches. |
+| `HostelPushedDataWithoutPod` | Pushed data of an unknown sender is **dropped**. |
+| `HostelQueueFilling` | Nothing is lost yet, but the backend is slow or down, or limits one tenant (only one queue fills). |
+| `HostelCollectorShortOfMemory` | A collector refuses new data. |
+| `HostelCollectorMetricsMissing` | The counters do not arrive, so the other alerts cannot fire. |
+
+The label `exporter` names the destination, the signal and, for tenant OTLP exporters,
+one of 16 queues (`.0` to `.f`). The counters do not name the tenant or namespace, but
+each tenant uses only one queue, see
+[What does the collector count?](#3-what-does-the-collector-count)
+
+One dead backend can raise up to 16 alerts per tenant destination and signal. To get one
+notification for them, group by `alertname` and not by `exporter` in Alertmanager
+(`group_by: [alertname]`).
+
+Not covered: samples or log lines that a backend rejects in an otherwise successful
+response (`Partial success response` in the collector's log), and an outage of the
+platform metrics backend itself. Watch that backend from somewhere else.
+
 ## Find missing data
 
 ### 1. Where should the data go?
@@ -283,15 +330,17 @@ echo "node: $NODE collector: $C"
 kubectl -n hostel get $C
 ```
 
-- No collector: the node has a taint, see the tolerations in [Install](#1-write-the-values).
+- No collector: the node has a taint that the collectors do not tolerate, see [Install](#1-write-the-values).
 - Not ready or restarting: `kubectl -n hostel logs $C --previous` and
   `kubectl -n hostel describe $C`. `OOMKilled` means it needs more memory, see
   "Overload" in the chart README.
 
 ### 3. What does the collector count?
 
-Each collector counts what it sent and dropped since it started. The address is
-only reachable inside the pod, so forward it:
+Each collector counts what it sent and dropped since it started. The platform metrics
+backend has these counters with the labels `pod` and `node`, for example
+`otelcol_exporter_sent_log_records{node="worker-1"}`. To read them from the collector
+directly, forward its port:
 
 ```console
 kubectl -n hostel port-forward $C 8888
@@ -305,7 +354,8 @@ curl -s localhost:8888/metrics | grep -v ' 0$' | grep -E \
 ```
 
 Exporters are named `<type>/tenant-<destination>-<signal>-<name>` and
-`<type>/platform-<signal>-<name>`. The numbers cover all pods on the node.
+`<type>/platform-<signal>-<name>`. Tenant OTLP exporters also end in the queue of the
+tenant: `printf id001 | md5sum | cut -c1` prints it for the tenant `id001`. The numbers cover all pods on the node.
 
 | Counter grows | Meaning | What to do |
 | --- | --- | --- |
@@ -331,7 +381,8 @@ kubectl -n hostel logs $C --since=10m |
 
 | Message | Meaning | What to do |
 | --- | --- | --- |
-| `Exporting failed. Will retry` with `no such host`, `connection refused` or a timeout | The backend cannot be reached. The data waits. A request is dropped after 5 minutes of retries, or after one hour in the `logs` collector. | Check the endpoint, DNS, network policies and the backend. |
+| `Exporting failed. Will retry` with `no such host`, `connection refused` or a timeout | The backend cannot be reached. The data waits. A request is dropped after 5 minutes of retries, or after one hour with a queue on disk (default). | Check the endpoint, DNS, network policies and the backend. |
+| `Exporting failed. Will retry` with status code 429 | The backend limits this tenant. Its data waits, and is dropped when its queue is full. | Raise the tenant's limit in the backend, or reduce what it sends. |
 | `Dropping data` with status code 401 or 403 | Login or tenant header is missing or wrong. | Check `config.headers` and `tenantHeaders`. |
 | `Dropping data` with status code 404 | The path is wrong. | The endpoint of Mimir and Loki ends in `/otlp`, without `/v1/logs` or `/v1/metrics`. |
 | `Partial success response` | The backend refused some of the data and says why. | Often a limit of the tenant or a sample that is too old. |

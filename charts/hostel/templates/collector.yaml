@@ -5,7 +5,7 @@ https://github.com/open-telemetry/opentelemetry-helm-charts (see NOTICE).
 {{ range $_, $collector := $.Values.collectors -}}
 {{- if $collector.enabled -}}
 {{- $collector = (include "opentelemetry-kube-stack.mergeCollector" (dict "root" $ "collector" $collector) | fromYaml) }}
-{{- $merged := (dict "Template" $.Template "Files" $.Files "Chart" $.Chart "clusterRole" $.Values.clusterRole "collector" $collector "Release" $.Release "fullnameOverride" $.Values.fullnameOverride "presets" $.Values.presets "namespace" (include "opentelemetry-kube-stack.namespace" $)  "kubelet" $.Values.kubelet "clusterName" $.Values.clusterName "rewriteDeprecatedComponentNames" $.Values.rewriteDeprecatedComponentNames "resourceAttributes" ($.Values.resourceAttributes | default dict) "resourceAttributesAction" $.Values.resourceAttributesAction "tenantNamespaceSelector" $.Values.tenantNamespaceSelector "platformExporters" $.Values.platformExporters "tenantDestinations" $.Values.tenantDestinations "tenantHeaders" $.Values.tenantHeaders "tenantMetadata" $.Values.tenantMetadata "kubeStateMetricsNamespace" ((index $.Values "kube-state-metrics" "namespaceOverride") | default $.Release.Namespace)) }}
+{{- $merged := (dict "Template" $.Template "Files" $.Files "Chart" $.Chart "clusterRole" $.Values.clusterRole "collector" $collector "Release" $.Release "fullnameOverride" $.Values.fullnameOverride "presets" $.Values.presets "namespace" (include "opentelemetry-kube-stack.namespace" $)  "kubelet" $.Values.kubelet "clusterName" $.Values.clusterName "rewriteDeprecatedComponentNames" $.Values.rewriteDeprecatedComponentNames "resourceAttributes" ($.Values.resourceAttributes | default dict) "resourceAttributesAction" $.Values.resourceAttributesAction "tenantNamespaceSelector" $.Values.tenantNamespaceSelector "platformExporters" $.Values.platformExporters "tenantDestinations" $.Values.tenantDestinations "tenantHeaders" $.Values.tenantHeaders "tenantMetadata" $.Values.tenantMetadata "splitTenantQueues" $.Values.splitTenantQueues "kubeStateMetricsNamespace" ((index $.Values "kube-state-metrics" "namespaceOverride") | default $.Release.Namespace)) }}
 {{- $fullname := (include "opentelemetry-kube-stack.collectorFullname" $merged) }}
 ---
 apiVersion: opentelemetry.io/v1beta1
@@ -183,8 +183,13 @@ spec:
   {{- toYaml . | nindent 4}}
   {{- end }}
   {{- end }}
-  {{- if or ((dig "presets" "logsCollection" "enabled" false $collector)) ((dig "presets" "hostMetrics" "enabled" false $collector)) ((dig "presets" "profiling" "enabled" false $collector)) ($collector.volumeMounts) }}
+  {{- $temporaryDiskQueue := include "opentelemetry-kube-stack.collector.temporaryDiskQueueMiB" $collector | int64 }}
+  {{- if or $temporaryDiskQueue ((dig "presets" "logsCollection" "enabled" false $collector)) ((dig "presets" "hostMetrics" "enabled" false $collector)) ((dig "presets" "profiling" "enabled" false $collector)) ($collector.volumeMounts) }}
   volumeMounts:
+  {{- if $temporaryDiskQueue }}
+  - name: exporter-queue
+    mountPath: /var/lib/otelcol/queue
+  {{- end }}
   {{- if (dig "presets" "logsCollection" "enabled" false $collector) }}
   - name: varlogpods
     mountPath: /var/log/pods
@@ -260,12 +265,16 @@ spec:
   volumeClaimTemplates:
   {{- toYaml . | nindent 4 }}
   {{- end }}
-  {{- with $collector.tolerations }}
+  {{- with (include "opentelemetry-kube-stack.collector.tolerations" $collector | fromYamlArray) }}
   tolerations:
   {{- toYaml . | nindent 4 }}
   {{- end }}
-  {{- if or ((dig "presets" "logsCollection" "enabled" false $collector)) ((dig "presets" "hostMetrics" "enabled" false $collector)) ((dig "presets" "profiling" "enabled" false $collector)) ($collector.volumes) }}
+  {{- if or $temporaryDiskQueue ((dig "presets" "logsCollection" "enabled" false $collector)) ((dig "presets" "hostMetrics" "enabled" false $collector)) ((dig "presets" "profiling" "enabled" false $collector)) ($collector.volumes) }}
   volumes:
+  {{- if $temporaryDiskQueue }}
+  - name: exporter-queue
+    emptyDir: {}
+  {{- end }}
   {{- if (dig "presets" "logsCollection" "enabled" false $collector) }}
   - name: varlogpods
     hostPath:

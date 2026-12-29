@@ -1373,6 +1373,16 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "controlPlaneNodes": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "description": "Lets the collector run on control plane nodes, by adding their usual `NoSchedule` taint to `tolerations`.",
+                  "type": "boolean"
+                }
+              }
+            },
             "platformMetrics": {
               "type": "object",
               "additionalProperties": false,
@@ -1410,6 +1420,17 @@
                 "enabled": {
                   "description": "Adds the tenant logs pipelines exporting to `tenantDestinations` with `tenantHeaders`.",
                   "type": "boolean"
+                }
+              }
+            },
+            "temporaryDiskQueue": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "sizeMiB": {
+                  "description": "Size limit per backend and signal, in MiB, of the exporter queues in a temporary volume; 0 keeps them in memory.",
+                  "type": "integer",
+                  "minimum": 0
                 }
               }
             },
@@ -1719,6 +1740,16 @@
                     "namespace": {"type": "string"},
                     "labelSelector": {"type": "string"},
                     "portName": {"type": "string"},
+                    "scrapeInterval": {"type": "string"},
+                    "scrapeTimeout": {"type": "string"}
+                  }
+                },
+                "collectors": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Scrapes the own metrics of all collectors on the same node. Adds a `prometheus/collectors` receiver. Requires `mode: daemonset`.",
+                  "properties": {
+                    "enabled": {"type": "boolean"},
                     "scrapeInterval": {"type": "string"},
                     "scrapeTimeout": {"type": "string"}
                   }
@@ -4754,6 +4785,10 @@
         "type": "string",
         "minLength": 1
       }
+    },
+    "splitTenantQueues": {
+      "description": "Spreads the tenants of a destination over 16 queues by a hash of the tenant name. Applies to OTLP exporters.",
+      "type": "boolean"
     },
     "tenantDestinations": {
       "description": "Destinations for tenant data; the first entry whose `match` fits the data receives it. Exporters are listed per signal.",

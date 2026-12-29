@@ -3,6 +3,36 @@
 This file was modified for hostel. The sections with versions below come from the
 upstream opentelemetry-kube-stack chart (see NOTICE).
 
+## hostel: queues of the daemon collector on disk
+
+- Metrics, pushed data and events that wait for an OTLP backend are now in a temporary
+  volume of the pod, up to 200 MiB per backend and signal, plus up to 25%. Check the free
+  disk space of the nodes, or set `collectors.daemon.presets.temporaryDiskQueue.sizeMiB: 0`
+  to keep them in memory.
+- The metrics exporters of the platform also send one request at a time, unless
+  `num_consumers` is set.
+
+## hostel: 16 queues per tenant destination
+
+- Tenants of a destination no longer share one queue. Names of tenant OTLP exporters now
+  end in `.0` to `.f`; adjust dashboards and alerts that use them, and settings for them
+  under `collectors.<name>.config.exporters`.
+- `queue_size` and `diskQueueMiB` are the total of the 16 queues. A tenant now has a
+  sixteenth of the space, so raise them if tenants must bridge longer outages.
+- Logs that wait on disk for a tenant destination during the upgrade are not sent, because
+  the exporter names change. Upgrade while the backends work, then delete the files of the
+  old exporters in `/var/lib/otelcol/queue`.
+- Metrics queues send one request at a time unless `num_consumers` is set.
+- `splitTenantQueues: false` keeps one queue.
+
+## hostel: collectors on control plane nodes
+
+The `daemon` and `logs` collectors now also run on nodes with the taint
+`node-role.kubernetes.io/control-plane:NoSchedule`. Each of these nodes gets two more
+pods (together 200m CPU and 512 MiB of memory requested), and the queue for container
+logs may share a disk with etcd. To keep them off, set
+`collectors.<name>.presets.controlPlaneNodes.enabled: false` for both.
+
 ## hostel: one role per collector
 
 - The shared ClusterRole `<release>-collector` is replaced by one role per collector and
