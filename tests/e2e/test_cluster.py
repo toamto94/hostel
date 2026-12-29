@@ -215,6 +215,37 @@ def test_pods_cannot_pose_as_another_tenant(verify):
             kubectl("-n", namespace, "delete", "pod", pod_name, "--ignore-not-found", "--wait=false")
 
 
+def test_host_network_pods_name_only_the_node_they_sent(verify):
+    """The collector does not know the sender, so it must not add its own node."""
+    name, namespace = "host-sender", "shared-tools"
+    node = pods("-n", namespace, "-l", "app=probe")[0]["spec"]["nodeName"]
+    claims = {
+        "node-unnamed": {"k8s.namespace.name": namespace},
+        "node-named": {"k8s.namespace.name": namespace, "k8s.node.name": node},
+    }
+    pod = {
+        "apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "namespace": namespace},
+        "spec": {"nodeName": node, "terminationGracePeriodSeconds": 1, "hostNetwork": True, "dnsPolicy": "ClusterFirstWithHostNet", "containers": [
+            {"name": "otlp", "image": "curlimages/curl:8.24.0", "command": ["sh", "-c", forged_script(claims, namespace)]}]},
+    }
+
+    def nodes(case):
+        query = f'{{k8s_namespace_name="{namespace}"}} |= "source=forged-{case} "'
+        # Leaves out the pod name and address.
+        return {row[2:] for row in loki_resources(verify, "prod", "platform", query)}
+
+    try:
+        kubectl("apply", "-f", "-", stdin=yaml.safe_dump(pod))
+        expected = {"node-unnamed": {(None,) * 4}, "node-named": {(node, None, None, node)}}
+        deadline = time.monotonic() + 180
+        while not all(found := {case: nodes(case) for case in claims}.values()):
+            assert time.monotonic() < deadline, f"no data from the host-network pod: {found}"
+            time.sleep(5)
+        assert {case: nodes(case) for case in claims} == expected
+    finally:
+        kubectl("-n", namespace, "delete", "pod", name, "--ignore-not-found", "--wait=false")
+
+
 PLATFORM = "shared-tools"
 POLICY_BINDING = "validatingadmissionpolicybinding/hostel-platform-monitors"
 
