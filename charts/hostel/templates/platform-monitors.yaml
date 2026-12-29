@@ -1,11 +1,12 @@
 {{- $monitors := .Values.platformMonitors | default dict }}
 {{- if $monitors.enabled }}
+{{- include "opentelemetry-kube-stack.removedValues" .Values }}
 {{- $regex := include "opentelemetry-kube-stack.tenantNamespaceRegex" .Values }}
 {{- if not $regex }}
 {{- fail "platformMonitors.enabled requires tenantNamespaceSelector.pattern; without it tenants could use the label too" }}
 {{- end }}
-{{- if not (dig "metrics" list (.Values.platformExporters | default dict)) }}
-{{- fail "platformMonitors.enabled requires platformExporters.metrics" }}
+{{- if not (dig "exporters" "metrics" list (.Values.platformDestination | default dict)) }}
+{{- fail "platformMonitors.enabled requires platformDestination.exporters.metrics" }}
 {{- end }}
 {{- if semverCompare "<1.30-0" (include "opentelemetry-kube-stack.kubeVersion" .) }}
 {{- fail "platformMonitors.enabled requires Kubernetes 1.30 or later (ValidatingAdmissionPolicy)" }}

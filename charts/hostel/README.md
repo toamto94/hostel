@@ -33,12 +33,11 @@ node-exporter.
     stored on the host, so restarts do not lose logs.
 - **Routing**, per signal: data from tenant namespaces goes to the first
   matching `tenantDestinations` entry; everything else goes to
-  `platformExporters`. Tenant data never reaches platform exporters; tenant
+  `platformDestination`. Tenant data never reaches the platform exporters; tenant
   data without a destination is dropped and counted.
 - **Misspelled tenant names**: a namespace that does not match the whole pattern
   counts as a platform namespace. With `tenantNamespaceSelector.nearMiss.pattern`, a
-  looser regex, the collectors report such names in their log, and with
-  `action: drop` they also drop the data. See
+  looser regex, the collectors report such names in their log. See
   [Report misspelled names](https://github.com/toamto94/hostel/blob/main/docs/operations.md#report-misspelled-names).
 - **Pushed data** belongs to the namespace of the pod that opened the connection.
   Pod and namespace attributes set by the sender are replaced, and a `namespace`
@@ -73,9 +72,10 @@ tenantNamespaceSelector:
   pattern: "(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod)-(?P<dc>dc1|dc2)"
 tenantHeaders:
   X-Scope-OrgID: "{tenant}"
-platformExporters:
-  metrics: [{name: central, type: otlp_http, endpoint: https://mimir-platform.example.com/otlp}]
-  logs: [{name: central, type: otlp_http, endpoint: https://loki-platform.example.com/otlp}]
+platformDestination:
+  exporters:
+    metrics: [{name: central, type: otlp_http, endpoint: https://mimir-platform.example.com/otlp}]
+    logs: [{name: central, type: otlp_http, endpoint: https://loki-platform.example.com/otlp}]
 tenantDestinations:
   - name: dev-dc1
     match: {env: dev, dc: dc1}
@@ -99,6 +99,82 @@ per tenant) are in the comments of `values.yaml`.
 Checking the installation, adding and removing tenants, and finding missing data:
 [Install and operate hostel](https://github.com/toamto94/hostel/blob/main/docs/operations.md).
 
+## Change data before it is sent
+
+Every destination can have `processors` next to its `exporters`: normal
+[Collector processors](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/processor),
+defined once in `defaultCRConfig.config.processors` and listed by name per signal. This
+example sends only a fixed list of metrics, and tenant logs in a schema of your own to
+one Kafka topic per tenant:
+
+```yaml
+platformDestination:
+  processors: {metrics: [filter/allowlist]}
+  exporters:
+    metrics: [{name: central, type: otlp_http, endpoint: https://mimir-platform.example.com/otlp}]
+tenantMetadata:
+  topic: "logs-{tenant}"
+tenantDestinations:
+  - name: dev
+    match: {env: dev}
+    processors: {metrics: [filter/allowlist], logs: [transform/tenant-schema]}
+    exporters:
+      metrics: [{name: mimir, type: otlp_http, endpoint: https://mimir-dev.example.com/otlp}]
+      logs:
+        - name: kafka
+          type: kafka
+          config:
+            brokers: [kafka.example.com:9092]
+            logs: {topic_from_metadata_key: topic, encoding: raw}
+
+defaultCRConfig:
+  config:
+    processors:
+      filter/allowlist:
+        metric_conditions:
+          - context: metric
+            conditions:
+              - 'not ContainsValue(["up", "http_requests_total"], metric.name) and not IsMatch(metric.name, "^otelcol_")'
+      transform/tenant-schema:
+        error_mode: ignore
+        log_statements:
+          - context: log
+            statements:
+              - set(log.cache["message"], log.body)
+              - set(log.cache["tenant"], log.attributes["hostel.tenant"])
+              - set(log.cache["namespace"], resource.attributes["k8s.namespace.name"])
+              - set(log.body, log.cache)
+```
+
+- **The tenant is already fixed** when these processors run. They can change or delete
+  every attribute, also the namespace, and the data still goes to the same tenant.
+- **Tenant attributes:** at tenant destinations, `hostel.tenant`, `hostel.namespace` and
+  `hostel.<group>` for each named group are attributes of the log record or data point.
+  They are removed before the data is sent.
+- **Metric lists:** a histogram is one metric, so list it without `_bucket`, `_sum` and
+  `_count`. The example keeps `otelcol_*`, because the
+  [alerts for lost data](#alerts-for-lost-data) need them. A destination without the
+  filter sends everything.
+  Mimir also creates `target_info` itself, from the attributes of the source.
+- **Formats:** all exporters of a destination and signal get the same data. `encoding: raw`
+  writes the log body as it is, here JSON.
+- **Data that cannot be converted:** always set `error_mode: ignore` for `transform`. Such a
+  record is then sent as far as it was changed, and the error is in the collector's log.
+  With `propagate`, one bad record blocks or loses other logs of the same batch, also those of
+  other tenants.
+- **Allowed types:** `attributes`, `filter`, `groupbyattrs`, `metrics_transform`,
+  `probabilistic_sampler`, `redaction`, `resource`, `transform` and `unroll`. Others, such
+  as `batch`, could hold data back and lose its tenant.
+
+Processors in the pipelines of `collectors.<name>.config` still work and see the data of
+all namespaces. They run after the tenant is known, too, but before the data is split.
+
+### Data that belongs to no namespace
+
+Data that has its own source and target, such as the audit log of the API server, needs
+no routing. Add a collector of its own for it under `collectors`, with its own receiver,
+processors and exporter.
+
 ## Metrics of platform apps
 
 hostel scrapes pods with the annotation `prometheus.io/scrape: "true"`. For
@@ -111,7 +187,7 @@ platformMonitors:
 ```
 
 The team running the app then only sets the label on its ServiceMonitor, and
-the metrics go to `platformExporters`. For cert-manager's Helm chart:
+the metrics go to `platformDestination`. For cert-manager's Helm chart:
 
 ```yaml
 prometheus:
@@ -177,7 +253,7 @@ this for busy nodes. The other settings follow from the limit:
 
 - **Container logs** wait in a queue on the node's disk, so other tenants are not
   delayed and a restart of the collector loses nothing from the queue. This applies
-  to OTLP exporters (`otlp_http`, `otlp_grpc`) of the `logs` collector.
+  to the OTLP (`otlp_http`, `otlp_grpc`) and `kafka` exporters of the `logs` collector.
 - **Metrics, pushed data and events** of the `daemon` collector also wait on disk, but in
   a temporary volume of the pod (`emptyDir`), so that this collector needs no root. The
   data survives a crash of the collector, but not the deletion of the pod, for example by
@@ -224,8 +300,9 @@ For container logs:
 
 The tenants of a destination are spread over 16 queues by a hash of the `tenant`
 variable. A tenant that sends more than the backend accepts fills only its own queue.
-New tenants need no config change. This applies to OTLP exporters;
-`splitTenantQueues: false` goes back to one queue.
+New tenants need no config change. This applies to OTLP exporters, not to `kafka`, where
+the tenants of a destination share one queue; `splitTenantQueues: false` goes back to one
+queue.
 
 - **Shared queues:** two tenants have a 1 in 16 chance of using the same queue, and then
   still delay each other. The exporter name ends in the queue, the first digit of the
@@ -245,12 +322,13 @@ New tenants need no config change. This applies to OTLP exporters;
 
 The `metrics` and `logs` pipelines, which only print a summary with the `debug`
 exporter, are left out when a platform or tenant path replaces them. Give such a
-pipeline another exporter to keep it.
+pipeline another `debug` exporter to keep it. Any other exporter there stops the
+installation with an error, because it would receive the data of all tenants.
 
 ### Alerts for lost data
 
 The `daemon` collector scrapes the metrics of all collectors on its node (job
-`hostel-collector`) and sends them to `platformExporters.metrics`, including the
+`hostel-collector`) and sends them to `platformDestination.exporters.metrics`, including the
 counters of dropped data. Example alerts:
 [docs/alerts.yaml](https://github.com/toamto94/hostel/blob/main/docs/alerts.yaml).
 
@@ -297,7 +375,7 @@ collector logs `failed to verify certificate`.
 ## Limitations
 
 - All tenants on a node share the memory and CPU of its collectors. Exporters that cannot
-  wait on disk (not OTLP) can fill the memory while their backend is down, and then new
+  wait on disk (other than OTLP and `kafka`) can fill the memory while their backend is down, and then new
   data of all tenants is refused until there is room again (see "Overload").
 - The operator webhook certificate is self-signed and expires after 365 days;
   every `helm upgrade` renews it. If cert-manager is installed, set
@@ -426,8 +504,8 @@ Design decisions, validation evidence and open work:
 | defaultCRConfig.presets.logsCollection.diskQueueMiB | int | `0` | Size limit per backend, in MiB, of the queue on the node's disk for logs that an OTLP backend does not accept yet; 0 keeps them in memory. Requires `storeCheckpoints`. |
 | defaultCRConfig.presets.logsCollection.maxRecombineLogSize | int | `102400` | The maximum bytes size of the recombined field. Once the size exceeds the limit, all received entries of the source will be combined and flushed. |
 | defaultCRConfig.presets.logsCollection.storeCheckpoints | bool | `false` | Enabling this writes checkpoints in /var/lib/otelcol/ host directory. Note this changes collector's user to root, so that it can write to host directory. Only takes effect when logsCollection is enabled. |
-| defaultCRConfig.presets.platformLogs | object | `{"enabled":false}` | Adds a `logs/platform` pipeline exporting non-tenant logs to `platformExporters.logs`. |
-| defaultCRConfig.presets.platformMetrics | object | `{"enabled":false}` | Adds a `metrics/platform` pipeline exporting non-tenant metrics to `platformExporters.metrics`. |
+| defaultCRConfig.presets.platformLogs | object | `{"enabled":false}` | Adds a `logs/platform` pipeline exporting non-tenant logs to `platformDestination.exporters.logs`. |
+| defaultCRConfig.presets.platformMetrics | object | `{"enabled":false}` | Adds a `metrics/platform` pipeline exporting non-tenant metrics to `platformDestination.exporters.metrics`. |
 | defaultCRConfig.presets.profiling | object | `{"enabled":false}` | Configures the collector to collect profiling data. Adds profiles pipeline with the profiling receiver, and adds the necessary volumes, security context and host PID access.  Warning: The profiling receiver requires elevated capabilities and hostPID, so it should be used with a dedicated collector distribution (e.g. otelcol-ebpf-profiler) rather than the general-purpose k8s distribution. This avoids granting elevated privileges to the same collector that handles metrics, traces, and logs. When enabled, the collector is also scheduled on Linux nodes only (nodeSelector kubernetes.io/os: linux, merged with any user-provided nodeSelector). See https://github.com/open-telemetry/opentelemetry-collector-releases/tree/main/distributions/otelcol-ebpf-profiler for more details. |
 | defaultCRConfig.presets.prometheus.cadvisor | object | `{"enabled":false,"port":10250,"scrapeInterval":"30s","scrapeTimeout":"10s"}` | Scrapes cAdvisor metrics from the local node's kubelet via a static_config targeting `https://${OTEL_K8S_NODE_IP}:<port>/metrics/cadvisor` with bearer-token auth from the collector's service account. Adds a `prometheus/cadvisor` receiver.  Drops the highest-cardinality / lowest-value cAdvisor series by default (container_cpu_load_average_10s, container_spec_*, container_fs_io_current, ...). |
 | defaultCRConfig.presets.prometheus.cadvisor.port | int | `10250` | Port where the kubelet HTTPS endpoint serves /metrics/cadvisor. |
@@ -543,17 +621,17 @@ Design decisions, validation evidence and open work:
 | opentelemetry-operator.crds | object | `{"create":false}` | This is disabled by default, as doing so creates a race condition with helm. https://github.com/open-telemetry/opentelemetry-helm-charts/issues/677 Users of this chart should _never_ set this to be true. If a user wishes to install the CRDs through the opentelemetry-operator chart, it is recommended to install the opentelemetry-operator chart separately and prior to the installation of this chart. |
 | opentelemetry-operator.enabled | bool | `true` | Field indicating whether the operator is enabled or not |
 | opentelemetry-operator.manager.collectorImage.repository | string | `"otel/opentelemetry-collector-k8s"` |  |
-| platformExporters | object | `{"logs":[],"metrics":[]}` | Static exporters per signal for data outside tenant namespaces, used by collectors with `presets.platformMetrics` / `presets.platformLogs`. Each entry becomes exporter `<type>/platform-<signal>-<name>`. An empty list disables the signal's platform pipeline; a non-empty list requires `tenantNamespaceSelector.pattern`. |
-| platformMonitors | object | `{"enabled":false,"label":"hostel.io/scrape=platform"}` | Scrape ServiceMonitors that carry `label` (`key=value`), so that teams running platform apps can add their metrics without a change here. Adds a target allocator to the collector with `presets.platformMetrics`, and an admission policy that rejects the label in tenant namespaces. Requires Kubernetes 1.30, `platformExporters.metrics` and `tenantNamespaceSelector.pattern`. |
+| platformDestination | object | `{"exporters":{"logs":[],"metrics":[]},"processors":{"logs":[],"metrics":[]}}` | Destination of data outside tenant namespaces, used by collectors with `presets.platformMetrics` / `presets.platformLogs`. Each entry of `exporters` becomes exporter `<type>/platform-<signal>-<name>`. An empty list disables the signal's platform pipeline; a non-empty list requires `tenantNamespaceSelector.pattern`. `processors`: see `tenantDestinations`. |
+| platformMonitors | object | `{"enabled":false,"label":"hostel.io/scrape=platform"}` | Scrape ServiceMonitors that carry `label` (`key=value`), so that teams running platform apps can add their metrics without a change here. Adds a target allocator to the collector with `presets.platformMetrics`, and an admission policy that rejects the label in tenant namespaces. Requires Kubernetes 1.30, `platformDestination.exporters.metrics` and `tenantNamespaceSelector.pattern`. |
 | prometheus-node-exporter | object | subchart values, see [values.yaml](./values.yaml) | Configuration for prometheus-node-exporter subchart This will install a daemonset that pulls metric data from each node Read more here about the chart: https://github.com/prometheus-community/helm-charts/tree/main/charts/prometheus-node-exporter |
 | resourceAttributes | object | `{}` | Default resource attributes applied to every collector pipeline (as a `resource/global` processor) and merged into the Instrumentation CR's `resource.resourceAttributes`. Also added to each collector's and the OpAMP Bridge's own `OTEL_RESOURCE_ATTRIBUTES`; a `k8s.cluster.name` set here takes precedence over `clusterName`. Override per collector via `collectors.<name>.resourceAttributes`. |
 | resourceAttributesAction | string | `"upsert"` | Action of the `resource/global` processor for `resourceAttributes`: `upsert` (default) sets the value on all the telemetry; `insert` sets it only when the telemetry doesn't already have the attribute, as a default. Override per collector via `collectors.<name>.resourceAttributesAction`. |
 | rewriteDeprecatedComponentNames | bool | `true` | Rewrite deprecated component names (e.g. k8sattributes -> k8s_attributes processor, hostmetrics -> host_metrics receiver) in the generated config. Set to false if using older Collector images that do not recognize the new names. |
 | splitTenantQueues | bool | `true` | Spreads the tenants of a destination over 16 queues by a hash of the tenant name, so that a tenant sending too much delays only the tenants in its own queue. Applies to OTLP exporters; their `queue_size` is the total of the 16 queues. |
-| tenantDestinations | list | `[]` | Destinations for tenant data, used by collectors with `presets.tenantMetrics` / `presets.tenantLogs`. The first entry whose `match` (variable: value or list of values; empty matches all) fits the data receives it; tenant data without a match, or matching an entry without exporters for its signal, is dropped and counted by the `debug/tenant-unmatched` exporter. Exporters are listed per signal and become `<type>/tenant-<destination>-<signal>-<name>`; with `tenantHeaders`, `config.auth` and `config.wal` are not supported unless the exporter sets `tenantHeaders: false` (required for exporters without HTTP/gRPC auth, e.g. `kafka`). |
+| tenantDestinations | list | `[]` | Destinations for tenant data, used by collectors with `presets.tenantMetrics` / `presets.tenantLogs`. The first entry whose `match` (variable: value or list of values; empty matches all) fits the data receives it; tenant data without a match, or matching an entry without exporters for its signal, is dropped and counted by the `debug/tenant-unmatched` exporter. Exporters are listed per signal and become `<type>/tenant-<destination>-<signal>-<name>`; with `tenantHeaders`, `config.auth` and `config.wal` are not supported unless the exporter sets `tenantHeaders: false` (required for exporters without HTTP/gRPC auth; `kafka` never uses the headers). `processors` lists your own processors per signal by name, defined in `defaultCRConfig.config.processors`. They run after the tenant is known and can read it from the attributes `hostel.tenant`, `hostel.namespace` and `hostel.<group>`. |
 | tenantHeaders | object | `{"X-Scope-OrgID":"{tenant}"}` | Request headers for tenant data (all signals), as templates over the tenant variables. Each request holds data with a single set of header values. The modifiers `upper` and `lower` change the case, also in `tenantMetadata`. |
 | tenantMetadata | object | `{}` | Request metadata for tenant data (all signals), as templates over the tenant variables, for exporters that read client metadata, e.g. Kafka `logs.topic_from_metadata_key: topic`. |
-| tenantNamespaceSelector | object | `{"matchType":"prefix","nearMiss":{"action":"warn","pattern":""},"pattern":""}` | Select tenant namespaces by prefix or regex; an empty pattern disables selection. A regex must match the whole namespace name. Named groups become variables for `tenantHeaders` and `tenantDestinations`, together with `{namespace}` and `{tenant}` (the group `tenant`, otherwise the namespace name). Use each group name only once. `nearMiss.pattern` is an optional, looser regex for names that look like a tenant namespace. Data of namespaces that match it but not `pattern` is reported in the collector's log and goes to `platformExporters` (`action: warn`) or is dropped (`drop`). |
+| tenantNamespaceSelector | object | `{"matchType":"prefix","nearMiss":{"pattern":""},"pattern":""}` | Select tenant namespaces by prefix or regex; an empty pattern disables selection. A regex must match the whole namespace name. Named groups become variables for `tenantHeaders` and `tenantDestinations`, together with `{namespace}` and `{tenant}` (the group `tenant`, otherwise the namespace name). Use each group name only once. `nearMiss.pattern` is an optional, looser regex for names that look like a tenant namespace. Data of namespaces that match it but not `pattern` is reported in the collector's log and goes to `platformDestination`; a filter there can drop it. |
 
 ## License
 

@@ -25,36 +25,40 @@ clusterName: "unknown_k8s_cluster"
 # (the group `tenant`, otherwise the namespace name). Use each group name only once.
 # `nearMiss.pattern` is an optional, looser regex for names that look like a tenant
 # namespace. Data of namespaces that match it but not `pattern` is reported in the
-# collector's log and goes to `platformExporters` (`action: warn`) or is dropped (`drop`).
+# collector's log and goes to `platformDestination`; a filter there can drop it.
 tenantNamespaceSelector:
   matchType: prefix
   pattern: ""
   nearMiss:
     pattern: ""
-    action: warn
 # Example: idxxx-NAME-ENVIRONMENT-DATACENTER (e.g. id001-myns-dev-dc1, id999-yourns-prod-dc2)
 # gives {tenant}=id001, {env}=dev, {dc}=dc1; see `tenantDestinations` for the routing.
 #   matchType: regex
 #   pattern: "(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod)-(?P<dc>dc1|dc2)"
 #   nearMiss: {pattern: "id-?[0-9].*"}  # e.g. id001-myns-dve-dc1 or id01-myns-dev-dc1
 
-# -- Static exporters per signal for data outside tenant namespaces, used by collectors
-# with `presets.platformMetrics` / `presets.platformLogs`. Each entry becomes exporter
-# `<type>/platform-<signal>-<name>`. An empty list disables the signal's platform
-# pipeline; a non-empty list requires `tenantNamespaceSelector.pattern`.
-platformExporters:
-  metrics: []
-  #   - name: central
-  #     type: otlp
-  #     endpoint: platform-gateway.monitoring:4317
-  #     config: {}  # e.g. tls, headers, sending_queue
-  logs: []
+# -- Destination of data outside tenant namespaces, used by collectors with
+# `presets.platformMetrics` / `presets.platformLogs`. Each entry of `exporters` becomes
+# exporter `<type>/platform-<signal>-<name>`. An empty list disables the signal's platform
+# pipeline; a non-empty list requires `tenantNamespaceSelector.pattern`. `processors`: see
+# `tenantDestinations`.
+platformDestination:
+  processors:
+    metrics: []
+    logs: []
+  exporters:
+    metrics: []
+    #   - name: central
+    #     type: otlp
+    #     endpoint: platform-gateway.monitoring:4317
+    #     config: {}  # e.g. tls, headers, sending_queue
+    logs: []
 
 # -- Scrape ServiceMonitors that carry `label` (`key=value`), so that teams running
 # platform apps can add their metrics without a change here. Adds a target allocator to
 # the collector with `presets.platformMetrics`, and an admission policy that rejects
-# the label in tenant namespaces. Requires Kubernetes 1.30, `platformExporters.metrics`
-# and `tenantNamespaceSelector.pattern`.
+# the label in tenant namespaces. Requires Kubernetes 1.30,
+# `platformDestination.exporters.metrics` and `tenantNamespaceSelector.pattern`.
 platformMonitors:
   enabled: false
   label: hostel.io/scrape=platform
@@ -80,7 +84,10 @@ tenantMetadata: {}
 # the `debug/tenant-unmatched` exporter. Exporters are listed per signal and become
 # `<type>/tenant-<destination>-<signal>-<name>`; with `tenantHeaders`, `config.auth`
 # and `config.wal` are not supported unless the exporter sets `tenantHeaders: false`
-# (required for exporters without HTTP/gRPC auth, e.g. `kafka`).
+# (required for exporters without HTTP/gRPC auth; `kafka` never uses the headers).
+# `processors` lists your own processors per signal by name, defined in
+# `defaultCRConfig.config.processors`. They run after the tenant is known and can read it
+# from the attributes `hostel.tenant`, `hostel.namespace` and `hostel.<group>`.
 tenantDestinations: []
 # Example for the `tenantNamespaceSelector` example: one destination per environment
 # and datacenter, e.g. id001-myns-dev-dc1 -> dev endpoints in dc1.
@@ -110,10 +117,12 @@ tenantDestinations: []
 #       logs:
 #         - name: kafka
 #           type: kafka
-#           tenantHeaders: false
 #           config:
 #             brokers: [kafka.example.com:9092]
 #             logs: {topic_from_metadata_key: topic}
+# Example: only some metrics for an entry, see "Change data before it is sent" in the
+# README for a log schema.
+#     processors: {metrics: [filter/allowlist]}
 
 # -- Spreads the tenants of a destination over 16 queues by a hash of the tenant name,
 # so that a tenant sending too much delays only the tenants in its own queue. Applies
@@ -613,7 +622,7 @@ defaultCRConfig:
   # .Values.config and use the other fields supplied in the
   # values.yaml to configure k8s as necessary.
   presets:
-    # -- Adds a `metrics/platform` pipeline exporting non-tenant metrics to `platformExporters.metrics`.
+    # -- Adds a `metrics/platform` pipeline exporting non-tenant metrics to `platformDestination.exporters.metrics`.
     platformMetrics:
       enabled: false
     # -- Adds the tenant metrics pipelines exporting to `tenantDestinations`.
@@ -623,7 +632,7 @@ defaultCRConfig:
       # series to a tenant, e.g. `prometheus/my-ksm` for an own kube-state-metrics. List
       # only jobs that no app can write to. The chart's own jobs need no entry.
       trustedReceivers: []
-    # -- Adds a `logs/platform` pipeline exporting non-tenant logs to `platformExporters.logs`.
+    # -- Adds a `logs/platform` pipeline exporting non-tenant logs to `platformDestination.exporters.logs`.
     platformLogs:
       enabled: false
     # -- Adds the tenant logs pipelines exporting to `tenantDestinations`.

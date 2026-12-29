@@ -33,12 +33,11 @@ node-exporter.
     stored on the host, so restarts do not lose logs.
 - **Routing**, per signal: data from tenant namespaces goes to the first
   matching `tenantDestinations` entry; everything else goes to
-  `platformExporters`. Tenant data never reaches platform exporters; tenant
+  `platformDestination`. Tenant data never reaches the platform exporters; tenant
   data without a destination is dropped and counted.
 - **Misspelled tenant names**: a namespace that does not match the whole pattern
   counts as a platform namespace. With `tenantNamespaceSelector.nearMiss.pattern`, a
-  looser regex, the collectors report such names in their log, and with
-  `action: drop` they also drop the data. See
+  looser regex, the collectors report such names in their log. See
   [Report misspelled names](https://github.com/toamto94/hostel/blob/main/docs/operations.md#report-misspelled-names).
 - **Pushed data** belongs to the namespace of the pod that opened the connection.
   Pod and namespace attributes set by the sender are replaced, and a `namespace`
@@ -73,9 +72,10 @@ tenantNamespaceSelector:
   pattern: "(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod)-(?P<dc>dc1|dc2)"
 tenantHeaders:
   X-Scope-OrgID: "{tenant}"
-platformExporters:
-  metrics: [{name: central, type: otlp_http, endpoint: https://mimir-platform.example.com/otlp}]
-  logs: [{name: central, type: otlp_http, endpoint: https://loki-platform.example.com/otlp}]
+platformDestination:
+  exporters:
+    metrics: [{name: central, type: otlp_http, endpoint: https://mimir-platform.example.com/otlp}]
+    logs: [{name: central, type: otlp_http, endpoint: https://loki-platform.example.com/otlp}]
 tenantDestinations:
   - name: dev-dc1
     match: {env: dev, dc: dc1}
@@ -99,6 +99,82 @@ per tenant) are in the comments of `values.yaml`.
 Checking the installation, adding and removing tenants, and finding missing data:
 [Install and operate hostel](https://github.com/toamto94/hostel/blob/main/docs/operations.md).
 
+## Change data before it is sent
+
+Every destination can have `processors` next to its `exporters`: normal
+[Collector processors](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/processor),
+defined once in `defaultCRConfig.config.processors` and listed by name per signal. This
+example sends only a fixed list of metrics, and tenant logs in a schema of your own to
+one Kafka topic per tenant:
+
+```yaml
+platformDestination:
+  processors: {metrics: [filter/allowlist]}
+  exporters:
+    metrics: [{name: central, type: otlp_http, endpoint: https://mimir-platform.example.com/otlp}]
+tenantMetadata:
+  topic: "logs-{tenant}"
+tenantDestinations:
+  - name: dev
+    match: {env: dev}
+    processors: {metrics: [filter/allowlist], logs: [transform/tenant-schema]}
+    exporters:
+      metrics: [{name: mimir, type: otlp_http, endpoint: https://mimir-dev.example.com/otlp}]
+      logs:
+        - name: kafka
+          type: kafka
+          config:
+            brokers: [kafka.example.com:9092]
+            logs: {topic_from_metadata_key: topic, encoding: raw}
+
+defaultCRConfig:
+  config:
+    processors:
+      filter/allowlist:
+        metric_conditions:
+          - context: metric
+            conditions:
+              - 'not ContainsValue(["up", "http_requests_total"], metric.name) and not IsMatch(metric.name, "^otelcol_")'
+      transform/tenant-schema:
+        error_mode: ignore
+        log_statements:
+          - context: log
+            statements:
+              - set(log.cache["message"], log.body)
+              - set(log.cache["tenant"], log.attributes["hostel.tenant"])
+              - set(log.cache["namespace"], resource.attributes["k8s.namespace.name"])
+              - set(log.body, log.cache)
+```
+
+- **The tenant is already fixed** when these processors run. They can change or delete
+  every attribute, also the namespace, and the data still goes to the same tenant.
+- **Tenant attributes:** at tenant destinations, `hostel.tenant`, `hostel.namespace` and
+  `hostel.<group>` for each named group are attributes of the log record or data point.
+  They are removed before the data is sent.
+- **Metric lists:** a histogram is one metric, so list it without `_bucket`, `_sum` and
+  `_count`. The example keeps `otelcol_*`, because the
+  [alerts for lost data](#alerts-for-lost-data) need them. A destination without the
+  filter sends everything.
+  Mimir also creates `target_info` itself, from the attributes of the source.
+- **Formats:** all exporters of a destination and signal get the same data. `encoding: raw`
+  writes the log body as it is, here JSON.
+- **Data that cannot be converted:** always set `error_mode: ignore` for `transform`. Such a
+  record is then sent as far as it was changed, and the error is in the collector's log.
+  With `propagate`, one bad record blocks or loses other logs of the same batch, also those of
+  other tenants.
+- **Allowed types:** `attributes`, `filter`, `groupbyattrs`, `metrics_transform`,
+  `probabilistic_sampler`, `redaction`, `resource`, `transform` and `unroll`. Others, such
+  as `batch`, could hold data back and lose its tenant.
+
+Processors in the pipelines of `collectors.<name>.config` still work and see the data of
+all namespaces. They run after the tenant is known, too, but before the data is split.
+
+### Data that belongs to no namespace
+
+Data that has its own source and target, such as the audit log of the API server, needs
+no routing. Add a collector of its own for it under `collectors`, with its own receiver,
+processors and exporter.
+
 ## Metrics of platform apps
 
 hostel scrapes pods with the annotation `prometheus.io/scrape: "true"`. For
@@ -111,7 +187,7 @@ platformMonitors:
 ```
 
 The team running the app then only sets the label on its ServiceMonitor, and
-the metrics go to `platformExporters`. For cert-manager's Helm chart:
+the metrics go to `platformDestination`. For cert-manager's Helm chart:
 
 ```yaml
 prometheus:
@@ -177,7 +253,7 @@ this for busy nodes. The other settings follow from the limit:
 
 - **Container logs** wait in a queue on the node's disk, so other tenants are not
   delayed and a restart of the collector loses nothing from the queue. This applies
-  to OTLP exporters (`otlp_http`, `otlp_grpc`) of the `logs` collector.
+  to the OTLP (`otlp_http`, `otlp_grpc`) and `kafka` exporters of the `logs` collector.
 - **Metrics, pushed data and events** of the `daemon` collector also wait on disk, but in
   a temporary volume of the pod (`emptyDir`), so that this collector needs no root. The
   data survives a crash of the collector, but not the deletion of the pod, for example by
@@ -224,8 +300,9 @@ For container logs:
 
 The tenants of a destination are spread over 16 queues by a hash of the `tenant`
 variable. A tenant that sends more than the backend accepts fills only its own queue.
-New tenants need no config change. This applies to OTLP exporters;
-`splitTenantQueues: false` goes back to one queue.
+New tenants need no config change. This applies to OTLP exporters, not to `kafka`, where
+the tenants of a destination share one queue; `splitTenantQueues: false` goes back to one
+queue.
 
 - **Shared queues:** two tenants have a 1 in 16 chance of using the same queue, and then
   still delay each other. The exporter name ends in the queue, the first digit of the
@@ -245,12 +322,13 @@ New tenants need no config change. This applies to OTLP exporters;
 
 The `metrics` and `logs` pipelines, which only print a summary with the `debug`
 exporter, are left out when a platform or tenant path replaces them. Give such a
-pipeline another exporter to keep it.
+pipeline another `debug` exporter to keep it. Any other exporter there stops the
+installation with an error, because it would receive the data of all tenants.
 
 ### Alerts for lost data
 
 The `daemon` collector scrapes the metrics of all collectors on its node (job
-`hostel-collector`) and sends them to `platformExporters.metrics`, including the
+`hostel-collector`) and sends them to `platformDestination.exporters.metrics`, including the
 counters of dropped data. Example alerts:
 [docs/alerts.yaml](https://github.com/toamto94/hostel/blob/main/docs/alerts.yaml).
 
@@ -297,7 +375,7 @@ collector logs `failed to verify certificate`.
 ## Limitations
 
 - All tenants on a node share the memory and CPU of its collectors. Exporters that cannot
-  wait on disk (not OTLP) can fill the memory while their backend is down, and then new
+  wait on disk (other than OTLP and `kafka`) can fill the memory while their backend is down, and then new
   data of all tenants is refused until there is room again (see "Overload").
 - The operator webhook certificate is self-signed and expires after 365 days;
   every `helm upgrade` renews it. If cert-manager is installed, set

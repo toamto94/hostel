@@ -300,6 +300,7 @@ Callers must use fromYaml to get a dict.
 */}}
 {{- define "opentelemetry-kube-stack.mergeCollector" -}}
 {{- $root := .root -}}
+{{- include "opentelemetry-kube-stack.removedValues" $root.Values -}}
 {{- $collector := deepCopy .collector -}}
 {{- $isolated := and $root.Values.defaultCRConfig.enabled (eq (dig "inheritDefaultCRConfig" true $collector) false) -}}
 {{- if and $root.Values.defaultCRConfig.enabled (not $isolated) -}}

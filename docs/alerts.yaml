@@ -1,6 +1,6 @@
 # Example alerts for data that hostel loses or is about to lose, in the format of
 # Prometheus rule files. Load them where the platform metrics are stored
-# (platformExporters.metrics), and adjust thresholds and severities. What to do when one
+# (platformDestination.exporters.metrics), and adjust thresholds and severities. What to do when one
 # fires: docs/operations.md, "Find missing data".
 #
 # The counters exist per exporter, not per tenant. A tenant destination with OTLP
@@ -63,7 +63,7 @@ groups:
         for: 5m
         labels: {severity: warning}
         annotations:
-          summary: "A namespace looks like a tenant but does not match the pattern, so its data goes to the platform backends or is dropped."
+          summary: "A namespace looks like a tenant but does not match the pattern, so its data goes to the platform backends."
       # A few drops are normal when a pod starts. Counted once per path, so only look at one.
       - alert: HostelPushedDataWithoutPod
         expr: |
