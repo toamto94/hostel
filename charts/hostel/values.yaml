@@ -61,8 +61,11 @@ platformMonitors:
 
 # -- Request headers for tenant data (all signals), as templates over the tenant
 # variables. Each request holds data with a single set of header values.
+# The modifiers `upper` and `lower` change the case, also in `tenantMetadata`.
 tenantHeaders:
   X-Scope-OrgID: "{tenant}"
+# Example: a backend that expects ID001 for the namespace id001-myns-dev-dc1.
+#   X-Scope-OrgID: "{tenant|upper}"
 
 # -- Request metadata for tenant data (all signals), as templates over the tenant
 # variables, for exporters that read client metadata, e.g. Kafka

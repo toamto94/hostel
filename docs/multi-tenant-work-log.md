@@ -23,8 +23,7 @@ release waits for Tom (see "Releasing" in `AGENTS.md`). Later, optional step 2 o
 model: a controller as dynamic source of `tenantDestinations`.
 
 **Gaps found by the controller-design comparison (see session history):**
-header values cannot change case (e.g. backends expecting an uppercase tenant
-code). Tenant-written monitors are not supported (low priority, Tom 2026-12-29).
+Tenant-written monitors are not supported (low priority, Tom 2026-12-29).
 
 Agent instructions and working agreements: `AGENTS.md` (repository root).
 Read this document first when resuming. Update the status, decisions, unresolved
@@ -826,8 +825,9 @@ Mapping to this chart (by configuration, none tested in a cluster):
 - Resources, security contexts, `memory_limiter`, cluster label: per
   collector config / `resourceAttributes`.
 
-Gaps: (1) no case conversion in header templates (OTTL `ToUpperCase` exists;
-e.g. `{tenant|upper}`); (2) schema rejects `denyFSAccessThroughSMs`
+Gaps: (1) no case conversion in header templates (closed 2026-12-29:
+`{tenant|upper}` and `{tenant|lower}`; `match` still compares the original value; an
+unknown modifier fails the render); (2) schema rejects `denyFSAccessThroughSMs`
 (verified by render; the bundled CRD has the field); (3) namespaces matching
 the tenant code without an environment need an optional `env` group in the
 selector or they go to the platform backend (to verify); (4) target

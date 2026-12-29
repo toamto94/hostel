@@ -50,6 +50,20 @@ def test_collector_config_matches_golden(rendered, name):
     assert actual == path.read_text()
 
 
+@pytest.mark.parametrize(
+    "template, expression",
+    [
+        ("{tenant|upper}", 'ToUpperCase(log.attributes["mt.tenant"])'),
+        ("{namespace | lower}", 'ToLowerCase(log.attributes["mt.ns"])'),
+        ("{env|upper}/{dc}", 'Concat([ToUpperCase(log.attributes["mt.g.env"]), "/", log.attributes["mt.g.dc"]], "")'),
+    ],
+)
+def test_templates_can_change_case(tmp_path, template, expression):
+    result = helm_template(VALUES, values={"tenantMetadata": {"topic": template}}, tmp_path=tmp_path)
+    config = collectors(result)["t-logs"]["config"]
+    assert config["processors"]["partitioning/tenant-logs"]["keys"]["topic"] == expression
+
+
 def test_every_tenant_exporter_sets_tenant_headers(rendered):
     for spec in rendered.values():
         exporters = {k: v for k, v in spec["config"]["exporters"].items() if "/tenant-" in k and not k.startswith("debug/")}
@@ -235,6 +249,9 @@ def test_platform_monitors_always_deny_file_access(tmp_path):
         ({"tenantNamespaceSelector": {"nearMiss": {"pattern": "id.*"}}, "platformExporters": {"metrics": [], "logs": []}}, "nearMiss.pattern requires platformExporters"),
         ({"tenantNamespaceSelector": {"pattern": "", "nearMiss": {"pattern": "id.*"}}}, "nearMiss.pattern requires tenantNamespaceSelector.pattern"),
         ({"tenantHeaders": {"X-Scope-OrgID": "{nope}"}}, "unknown variable {nope}"),
+        ({"tenantHeaders": {"X-Scope-OrgID": "{nope|upper}"}}, "unknown variable {nope}"),
+        ({"tenantHeaders": {"X-Scope-OrgID": "{tenant}-{env|uper}"}}, "tenantHeaders.X-Scope-OrgID: unknown modifier 'uper' in {env|uper}; available: lower, upper"),
+        ({"tenantMetadata": {"topic": "logs-{tenant|}"}}, "tenantMetadata.topic: unknown modifier ''"),
         ({"tenantHeaders": {"X-Scope-OrgID": "static"}}, "must reference at least one variable"),
         ({"tenantMetadata": {"tenant_header_0": "{tenant}"}}, "is reserved"),
         ({"tenantDestinations": [{"name": "a", "match": {"nope": "x"}, "exporters": {"logs": [EXPORTER]}}]}, "unknown variable 'nope'"),

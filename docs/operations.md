@@ -39,7 +39,7 @@ save them as `values.yaml`. Four settings decide where data goes:
 | --- | --- |
 | `tenantNamespaceSelector` | which namespaces are tenants, and the variables `{tenant}`, `{env}`, ... |
 | `tenantDestinations` | which backend a tenant's data goes to; the first match wins |
-| `tenantHeaders` | which tenant the backend stores the data under |
+| `tenantHeaders` | which tenant the backend stores the data under; `{tenant\|upper}` sends it in uppercase |
 | `platformExporters` | where data of all other namespaces and of the nodes goes |
 
 A regex must match the whole namespace name. **A namespace that does not match is
