@@ -539,6 +539,7 @@ receivers:
 {{- $config := mustMergeOverwrite (include "opentelemetry-kube-stack.collector.kubernetesEventsConfig" (dict "collector" .collector "namespace" .namespace "electorName" $electorName "receiverName" $receiverName) | fromYaml) .collector.config }}
 {{- if and (dig "service" "pipelines" "logs" false $config) (not (has $receiverName (dig "service" "pipelines" "logs" "receivers" list $config))) }}
 {{- $_ := set $config.service.pipelines.logs "receivers" (append ($config.service.pipelines.logs.receivers | default list) $receiverName | uniq)  }}
+{{- $_ := set $config.service.pipelines.logs "processors" (prepend ($config.service.pipelines.logs.processors | default list) "filter/old-events" | uniq)  }}
 {{- $disableLeaderElection := (dig "presets" "kubernetesEvents" "disableLeaderElection" false .collector) }}
 {{- if not $disableLeaderElection }}
 {{- $_ := set $config.service "extensions" (append ($config.service.extensions | default list) (printf "k8s_leader_elector/%s" $electorName) | uniq)  }}
@@ -561,8 +562,22 @@ receivers:
       - name: events
         mode: "watch"
         group: "events.k8s.io"
+        # The API server then streams the existing events first. "0" would mean unset here.
+        resource_version: "00"
         exclude_watch_type:
           - "DELETED"
+processors:
+  # Of the existing events, keeps those since the previous leader stopped (up to 25 s).
+  filter/old-events:
+    error_mode: ignore
+    log_conditions:
+      - conditions:
+          - >-
+            scope.name == "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/k8sobjectsreceiver"
+            and log.attributes["k8s.resource.name"] == "events" and IsMap(log.body) and log.body["type"] == "ADDED"
+            {{- range list `["metadata"]["creationTimestamp"]` `["deprecatedLastTimestamp"]` `["series"]["lastObservedTime"]` }}
+            and not (log.body["object"]{{ . }} != nil and log.body["object"]{{ . }} >= FormatTime(Now() - Duration("30s"), "%Y-%m-%dT%H:%M:%SZ"))
+            {{- end }}
 {{- end }}
 
 {{- define "opentelemetry-kube-stack.collector.leaderElectionConfig" -}}
