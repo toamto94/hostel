@@ -1455,6 +1455,21 @@
                 }
               }
             },
+            "kubeletTLS": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "How the presets that read from the kubelet check its certificate.",
+              "properties": {
+                "insecureSkipVerify": {
+                  "description": "Accept any kubelet certificate. Defaults to true.",
+                  "type": "boolean"
+                },
+                "caFile": {
+                  "description": "CA that signed the kubelet certificates. Defaults to the CA in the service account.",
+                  "type": "string"
+                }
+              }
+            },
             "kubernetesAttributes": {
               "type": "object",
               "additionalProperties": false,
