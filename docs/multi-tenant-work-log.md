@@ -1128,6 +1128,18 @@ Assessment (asked by Tom: which approach is better):
 - Validated: routing tests with the real 0.167.0 Collector, which fail on the old
   chart, and the end-to-end tests in a kind cluster.
 
+### 2026-12-29 - License
+
+- Tom chose Apache-2.0 for the whole repository, the license of the upstream chart
+  and of all bundled charts and CRDs (checked in their repositories).
+- `LICENSE` and `NOTICE` are in the repository root and in `charts/hostel`, so the
+  packaged chart contains them too. `NOTICE` includes the Prometheus Operator's
+  notice, because its CRDs are bundled; the other upstream repositories have none.
+- The upstream files changed so far say so at the top, as section 4(b) of the license
+  requires. `hack/sync-upstream.sh` keeps that comment in `Chart.yaml`.
+- Validated: rendered manifests are unchanged, `helm lint`, render and routing tests,
+  and both files are in the output of `helm package`.
+
 ### 2026-12-29 - Installation and operations guide
 
 - Added `docs/operations.md`: install, upgrade, uninstall, add and remove tenants,
