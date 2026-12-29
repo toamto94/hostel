@@ -7,7 +7,7 @@
 
 Multi-tenant logs and metrics for Kubernetes.
 
-![Version: 0.1.0](https://img.shields.io/badge/Version-0.1.0-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: 0.162.0](https://img.shields.io/badge/AppVersion-0.162.0-informational?style=flat-square)
+![Version: 0.2.0](https://img.shields.io/badge/Version-0.2.0-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: 0.162.0](https://img.shields.io/badge/AppVersion-0.162.0-informational?style=flat-square)
 
 > **Status: early development (0.x).** Validated locally against the
 > OpenTelemetry Collector contrib release and on a local
@@ -86,7 +86,7 @@ tenantDestinations:
 
 ```console
 helm install hostel oci://ghcr.io/toamto94/charts/hostel \
-  --version 0.1.0 --namespace hostel --create-namespace -f values.yaml
+  --version 0.2.0 --namespace hostel --create-namespace -f values.yaml
 ```
 
 Published versions: [releases](https://github.com/toamto94/hostel/releases). To
