@@ -23,6 +23,9 @@ examples use namespaces like `id001-shop-dev-dc1`: tenant `id001`, environment
 - A backend for each destination that accepts OTLP, such as Mimir for metrics and
   Loki for logs. hostel does not install backends.
 - A namespace naming rule that tells tenants apart. Everything else depends on it.
+- About 1.1 GB of free disk per log backend on every node, below `/var/lib/otelcol`.
+  Container logs wait there while a backend is down, see "When a backend is down" in
+  the chart README.
 - If the cluster enforces Pod Security Standards, the `hostel` namespace needs the
   level `privileged`: the `logs` collector runs as root and reads log files of the
   node, and node-exporter uses the host network.
@@ -131,7 +134,7 @@ helm uninstall hostel --namespace hostel
 
 This leaves behind the namespace, the custom resource definitions and the
 directory `/var/lib/otelcol` on every node, which holds the read positions of the
-log files. Deleting the definitions also deletes every object of these kinds in
+log files and container logs that were still waiting for a backend. Deleting the definitions also deletes every object of these kinds in
 the cluster, including ServiceMonitors of other teams.
 
 ## Add a tenant
@@ -284,7 +287,7 @@ kubectl -n hostel logs $C --since=10m |
 
 | Message | Meaning | What to do |
 | --- | --- | --- |
-| `Exporting failed. Will retry` with `no such host`, `connection refused` or a timeout | The backend cannot be reached. The data waits; by default it is dropped after 5 minutes. | Check the endpoint, DNS, network policies and the backend. |
+| `Exporting failed. Will retry` with `no such host`, `connection refused` or a timeout | The backend cannot be reached. The data waits. A request is dropped after 5 minutes of retries, or after one hour in the `logs` collector. | Check the endpoint, DNS, network policies and the backend. |
 | `Dropping data` with status code 401 or 403 | Login or tenant header is missing or wrong. | Check `config.headers` and `tenantHeaders`. |
 | `Dropping data` with status code 404 | The path is wrong. | The endpoint of Mimir and Loki ends in `/otlp`, without `/v1/logs` or `/v1/metrics`. |
 | `Partial success response` | The backend refused some of the data and says why. | Often a limit of the tenant or a sample that is too old. |

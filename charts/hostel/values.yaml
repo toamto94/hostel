@@ -615,6 +615,9 @@ defaultCRConfig:
       # Note this changes collector's user to root, so that it can write to host directory.
       # Only takes effect when logsCollection is enabled.
       storeCheckpoints: false
+      # -- Size limit per backend, in MiB, of the queue on the node's disk for logs that
+      # an OTLP backend does not accept yet; 0 keeps them in memory. Requires `storeCheckpoints`.
+      diskQueueMiB: 0
       # -- The maximum bytes size of the recombined field.
       # Once the size exceeds the limit, all received entries of the source will be combined and flushed.
       maxRecombineLogSize: 102400
@@ -973,6 +976,7 @@ collectors:
         enabled: true
         includeCollectorLogs: false
         storeCheckpoints: true
+        diskQueueMiB: 1000
       kubernetesAttributes:
         enabled: true
       resourceDetection:

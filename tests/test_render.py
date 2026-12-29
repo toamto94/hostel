@@ -162,6 +162,49 @@ def test_platform_monitors_keep_target_allocator_settings(tmp_path):
     assert rendered["prometheusCR"]["serviceMonitorSelector"] == {"matchLabels": {"a/b": "c"}}
 
 
+DISK = {"storage": "file_storage/queue", "sizer": "bytes", "queue_size": 1000 * 2**20}
+
+
+@pytest.mark.parametrize(
+    "exporter, queue, retry",
+    [
+        ({}, DISK, "1h"),
+        ({"config": {"retry_on_failure": {"max_elapsed_time": "2h"}}}, DISK, "2h"),
+        # A size without a sizer counts requests and must not be read as bytes.
+        ({"config": {"sending_queue": {"queue_size": 50}}}, {"storage": DISK["storage"], "queue_size": 50}, "1h"),
+        ({"config": {"sending_queue": {"batch": {"min_size": 9}}}},
+         {**DISK, "batch": {"min_size": 9, "sizer": "items"}}, "1h"),
+        ({"config": {"sending_queue": {"enabled": False}}}, {"enabled": False}, None),
+        ({"type": "kafka"}, None, None),
+    ],
+)
+def test_log_queue_is_on_disk(tmp_path, exporter, queue, retry):
+    exporters = {"logs": [{**EXPORTER, **exporter}]}
+    overlay = {"tenantHeaders": {"X-Scope-OrgID": None}, "platformExporters": exporters, "tenantDestinations": [{"name": "d", "exporters": exporters}]}
+    specs = collectors(helm_template(VALUES, values=overlay, tmp_path=tmp_path))
+    kind = exporter.get("type", EXPORTER["type"])
+    for name in (f"{kind}/platform-logs-x", f"{kind}/tenant-d-logs-x"):
+        config = specs["t-logs"]["config"]["exporters"][name]
+        actual = config.get("sending_queue")
+        if actual and "batch" in actual:
+            actual["batch"].pop("partition", None)
+        assert actual == queue
+        assert config.get("retry_on_failure", {}).get("max_elapsed_time") == retry
+        # The daemon has no directory on the host.
+        assert "storage" not in specs["t-daemon"]["config"]["exporters"][name].get("sending_queue", {})
+    on_disk = bool(queue and "storage" in queue)
+    assert ("file_storage/queue" in specs["t-logs"]["config"]["service"]["extensions"]) == on_disk
+    assert "file_storage/queue" not in specs["t-daemon"]["config"]["extensions"]
+
+
+@pytest.mark.parametrize("preset", [{"diskQueueMiB": 0}, {"storeCheckpoints": False}])
+def test_log_queue_can_stay_in_memory(tmp_path, preset):
+    overlay = {"collectors": {"logs": {"presets": {"logsCollection": preset}}}}
+    config = collectors(helm_template(VALUES, values=overlay, tmp_path=tmp_path))["t-logs"]["config"]
+    assert "file_storage/queue" not in config["extensions"]
+    assert not [n for n, e in config["exporters"].items() if "sending_queue" in e or "retry_on_failure" in e]
+
+
 @pytest.mark.parametrize("deny", [True, False])
 def test_own_target_allocator_can_deny_file_access(tmp_path, deny):
     """Without `platformMonitors`, the setting is up to the user."""

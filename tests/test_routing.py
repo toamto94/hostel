@@ -516,6 +516,31 @@ def test_container_logs_reach_only_their_tenant(rendered, otelcol, backend, tmp_
     check_delivery(collector, backend, LOG_CASES)
 
 
+def test_waiting_logs_survive_a_crash(rendered, otelcol, backend, tmp_path):
+    """The backends are down until the collector was killed and started again."""
+    pods = tmp_path / "pods"
+    config = runnable_config(rendered["t-logs"]["config"], tmp_path, backend.server_port)
+    receiver = config["receivers"]["file_log"]
+    receiver["include"] = [p.replace("/var/log/pods", str(pods)) for p in receiver["include"]]
+    receiver["start_at"] = "beginning"
+    down = free_port()
+    outage = yaml.safe_load(yaml.safe_dump(config).replace(f":{backend.server_port}/", f":{down}/"))
+    for i, namespace in enumerate(LOG_CASES):
+        directory = pods / f"{namespace}_app-{i}_00000000-0000-0000-0000-00000000000{i}" / "app"
+        directory.mkdir(parents=True)
+        (directory / "0.log").write_text(f"2026-01-01T00:00:00.000000000Z stdout F {namespace}\n")
+    first = Collector(otelcol, outage, tmp_path)
+    exporters = {f"otlp_http/{name}" for name in ("platform-logs-central", "tenant-dev-dc1-logs-loki")}
+    # The queue is written before the first attempt to send.
+    first.wait(lambda: all(re.search(rf"Will retry.*{name}", first.log.read_text()) for name in exporters))
+    first.process.kill()
+    first.process.wait()
+    assert not backend.received
+    # New lines only, so everything that arrives was in the queue.
+    receiver["start_at"] = "end"
+    check_delivery(Collector(otelcol, config, tmp_path), backend, LOG_CASES)
+
+
 def identity(backend, marker):
     """The attributes of an item that say which pod and node it belongs to."""
     keys = {"k8s.namespace.name", "k8s.pod.name", "k8s.pod.ip", "k8s.node.name", "k8s.node.ip", "host.name", "k8s.cluster.name"}
