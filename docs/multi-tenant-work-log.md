@@ -1303,6 +1303,7 @@ Assessment (asked by Tom: which approach is better):
 
 ### 2026-12-29 - On-disk queues for the daemon collector
 
+- Decision (Tom): on disk, in a temporary volume of the pod.
 - `presets.temporaryDiskQueue.sizeMiB`, 200 for `daemon`: the exporter queues of a collector
   without a host directory are in an `emptyDir`. Not a `hostPath`, because the collector
   that takes data from all pods would then run as root. A limit in memory instead loses
