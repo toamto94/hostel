@@ -653,6 +653,13 @@ defaultCRConfig:
     # See https://opentelemetry.io/docs/kubernetes/collector/components/#kubeletstats-receiver for details on the receiver.
     kubeletMetrics:
       enabled: false
+    # -- How the presets that read from the kubelet check its certificate. By default they
+    # do not, because most clusters use self-signed kubelet certificates. Set
+    # `insecureSkipVerify: false` if a cluster CA signs them, and `caFile` if that is not
+    # the CA in the service account.
+    kubeletTLS:
+      insecureSkipVerify: true
+      caFile: ""
     # -- Configures the collector to collect kubernetes events.
     # Adds the k8s_objects receiver to the logs pipeline
     # and collects kubernetes events by default.
@@ -1009,7 +1016,8 @@ clusterRole:
   # -- Annotations for the cluster role
   annotations: {}
 
-  # -- Rules for the cluster role
+  # -- Extra rules for the cluster role of every collector and target allocator. The chart
+  # only grants what the components it knows need.
   rules: []
 
 # Instrumentation configuration

@@ -109,7 +109,9 @@ prometheus:
 - Only ServiceMonitors are picked up, not PodMonitors, Probes or ScrapeConfigs.
 - ServiceMonitors that read credentials or certificates from files
   (`bearerTokenFile`, `caFile`) are ignored, because these files belong to the
-  collector. Credentials from a Secret are untested.
+  collector. ServiceMonitors with credentials from a Secret do not work, because
+  the target allocator may not read Secrets. It logs a "secrets is forbidden"
+  error from time to time, which is harmless.
 - Pods on nodes without a `daemon` collector, by default control plane nodes, are
   not scraped.
 - Requires Kubernetes 1.30 or later. Further settings of the target allocator go
@@ -137,6 +139,41 @@ config: {sending_queue: {sizer: bytes, queue_size: 50000000}}
 The `metrics` and `logs` pipelines, which only print a summary with the `debug`
 exporter, are left out when a platform or tenant path replaces them. Give such a
 pipeline another exporter to keep it.
+
+## Permissions
+
+Each collector and the target allocator has its own ClusterRole. The chart derives
+the rules from the components in the collector's config, and nothing may read
+Secrets. By default:
+
+| Service account | May read | Why |
+| --- | --- | --- |
+| `daemon` | pods, its node, events, kubelet metrics, the `kube-system` namespace | pod attributes, service discovery, events, cluster ID |
+| `logs` | pods, its node, the `kube-system` namespace | pod attributes, cluster ID |
+| target allocator (`platformMonitors`) | monitors, services, endpoints, pods, nodes, namespaces | finding scrape targets |
+
+"Its node" is what they read; Kubernetes cannot limit the permission to one node. The
+only write access is the leader election lease of `daemon` in the release namespace.
+
+The chart knows `k8s_attributes`, `resource_detection`, `k8s_objects`, `k8s_events`,
+`k8s_cluster`, `kubelet_stats`, `prometheus`, `k8s_observer` and
+`k8s_leader_elector`. If you add another component that uses the Kubernetes API, add
+its rules to `clusterRole.rules`; they apply to all collectors.
+
+By default hostel does not check the certificate of the kubelet, because most clusters
+use self-signed ones. The connection stays on the node. If your cluster signs them
+(kubelet option `serverTLSBootstrap`, or your provider does), switch the check on:
+
+```yaml
+defaultCRConfig:
+  presets:
+    kubeletTLS:
+      insecureSkipVerify: false
+      # caFile: /path/ca.crt  # if it is not the CA in the service account
+```
+
+With a wrong setting, kubelet and cAdvisor metrics are missing and the `daemon`
+collector logs `failed to verify certificate`.
 
 ## Limitations
 
@@ -178,7 +215,7 @@ Design decisions, validation evidence and open work:
 | clusterName | string | `"unknown_k8s_cluster"` | Top level field specifying the name of the Kubernetes cluster. When using a Managed Kubernetes Service, it's recommended to use the cluster name assigned by the service for better integration. |
 | clusterRole.annotations | object | `{}` | Annotations for the cluster role |
 | clusterRole.enabled | bool | `true` | Whether the cluster role is enabled or not |
-| clusterRole.rules | list | `[]` | Rules for the cluster role |
+| clusterRole.rules | list | `[]` | Extra rules for the cluster role of every collector and target allocator. The chart only grants what the components it knows need. |
 | collectors.daemon.config | object | OTLP receiver, `memory_limiter`, `resourcedetection/env`, `resource/hostname` and `queue_batch` processors, `debug` exporter for traces, metrics and logs, see [values.yaml](./values.yaml) | Configuration options for the collector, layered on top of `defaultCRConfig.config`. |
 | collectors.daemon.enabled | bool | `true` |  |
 | collectors.daemon.mode | string | `"daemonset"` |  |
@@ -247,6 +284,7 @@ Design decisions, validation evidence and open work:
 | defaultCRConfig.presets.clusterMetrics | object | `{"enabled":false}` | Configures the Kubernetes Cluster Receiver to collect cluster-level metrics. Adds the k8s_cluster receiver to the metrics pipeline and adds the necessary rules to ClusteRole. Best used with mode = deployment or statefulset. MUST be used by a collector with a single replica. See https://opentelemetry.io/docs/kubernetes/collector/components/#kubernetes-cluster-receiver for details on the receiver. |
 | defaultCRConfig.presets.hostMetrics | object | `{"enabled":false}` | Configures the collector to collect host metrics. Adds the host_metrics receiver to the metrics pipeline and adds the necessary volumes and volume mounts. Best used with mode = daemonset. See https://opentelemetry.io/docs/kubernetes/collector/components/#host-metrics-receiver for details on the receiver. |
 | defaultCRConfig.presets.kubeletMetrics | object | `{"enabled":false}` | Configures the collector to collect node, pod, and container metrics from the API server on a kubelet.. Adds the kubelet_stats receiver to the metrics pipeline and adds the necessary rules to ClusteRole. Best used with mode = daemonset. See https://opentelemetry.io/docs/kubernetes/collector/components/#kubeletstats-receiver for details on the receiver. |
+| defaultCRConfig.presets.kubeletTLS | object | `{"caFile":"","insecureSkipVerify":true}` | How the presets that read from the kubelet check its certificate. By default they do not, because most clusters use self-signed kubelet certificates. Set `insecureSkipVerify: false` if a cluster CA signs them, and `caFile` if that is not the CA in the service account. |
 | defaultCRConfig.presets.kubernetesAttributes | object | `{"enabled":false,"extractAllPodAnnotations":false,"extractAllPodLabels":false}` | Configures the Kubernetes Processor to add Kubernetes metadata. Adds the k8s_attributes processor to all the pipelines and adds the necessary rules to ClusteRole. Best used with mode = daemonset. See https://opentelemetry.io/docs/kubernetes/collector/components/#kubernetes-attributes-processor for details on the receiver. |
 | defaultCRConfig.presets.kubernetesAttributes.extractAllPodAnnotations | bool | `false` | When enabled the processor will extra all annotations for an associated pod and add them as resource attributes. The annotation's exact name will be the key. |
 | defaultCRConfig.presets.kubernetesAttributes.extractAllPodLabels | bool | `false` | When enabled the processor will extra all labels for an associated pod and add them as resource attributes. The label's exact name will be the key. |

@@ -457,7 +457,7 @@ receivers:
   {{ $receiverName }}:
     collection_interval: "15s"
     auth_type: "serviceAccount"
-    insecure_skip_verify: true
+    {{- include "opentelemetry-kube-stack.collector.kubeletTLS" . | nindent 4 }}
     # For this scrape to work, the RBAC must have `nodes/stats` GET access.
     endpoint: "https://${env:OTEL_K8S_NODE_IP}:10250"
     extra_metadata_labels:
@@ -883,8 +883,7 @@ receivers:
             type: Bearer
             credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
           tls_config:
-            ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
-            insecure_skip_verify: true
+            {{- include "opentelemetry-kube-stack.collector.kubeletTLS" . | nindent 12 }}
           static_configs:
             - targets:
                 - ${env:OTEL_K8S_NODE_IP}:{{ (dig "port" 10250 $cfg) }}
