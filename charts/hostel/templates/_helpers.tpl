@@ -496,7 +496,7 @@ Callers must use fromYaml to get a dict.
 {{- $collector = (mergeOverwrite $base $collector) -}}
 
 {{- end -}}
-{{- $collector | toYaml -}}
+{{- include "opentelemetry-kube-stack.collector.applyPlatformMonitors" (dict "collector" $collector "values" $root.Values) -}}
 {{- end }}
 
 {{/*

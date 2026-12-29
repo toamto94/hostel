@@ -1,0 +1,58 @@
+{{- $monitors := .Values.platformMonitors | default dict }}
+{{- if $monitors.enabled }}
+{{- $regex := include "opentelemetry-kube-stack.tenantNamespaceRegex" .Values }}
+{{- if not $regex }}
+{{- fail "platformMonitors.enabled requires tenantNamespaceSelector.pattern; without it tenants could use the label too" }}
+{{- end }}
+{{- if not (dig "metrics" list (.Values.platformExporters | default dict)) }}
+{{- fail "platformMonitors.enabled requires platformExporters.metrics" }}
+{{- end }}
+{{- if semverCompare "<1.30-0" (include "opentelemetry-kube-stack.kubeVersion" .) }}
+{{- fail "platformMonitors.enabled requires Kubernetes 1.30 or later (ValidatingAdmissionPolicy)" }}
+{{- end }}
+{{- $collectors := list }}
+{{- range $name, $collector := .Values.collectors }}
+{{- $collector = include "opentelemetry-kube-stack.mergeCollector" (dict "root" $ "collector" $collector) | fromYaml }}
+{{- if and $collector.enabled (dig "presets" "platformMetrics" "enabled" false $collector) }}
+{{- $collectors = append $collectors $name }}
+{{- end }}
+{{- end }}
+{{- if ne (len $collectors) 1 }}
+{{- fail (printf "platformMonitors.enabled requires exactly one collector with presets.platformMetrics, found %d; more would scrape every monitor more than once" (len $collectors)) }}
+{{- end }}
+{{- $label := include "opentelemetry-kube-stack.platformMonitorsLabel" $monitors | fromYaml }}
+{{- $name := printf "%s-platform-monitors" (include "opentelemetry-kube-stack.fullname" (dict "Release" .Release "fullnameOverride" .Values.fullnameOverride)) }}
+# Only platform namespaces may use the label. The selector also matches an update that
+# removes the label, so the expression checks the new object.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "opentelemetry-kube-stack.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    objectSelector:
+      matchLabels:
+        {{ $label.key }}: {{ $label.value | quote }}
+    resourceRules:
+      - apiGroups: [monitoring.coreos.com]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: [servicemonitors, podmonitors, probes, scrapeconfigs]
+  validations:
+    - expression: {{ printf "!request.namespace.matches(\"%s\") || object.metadata.?labels[?\"%s\"].orValue(\"\") != \"%s\"" (include "opentelemetry-kube-stack.ottlString" $regex) $label.key $label.value | toJson }}
+      message: {{ printf "the label %s is reserved for platform namespaces" $monitors.label | quote }}
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "opentelemetry-kube-stack.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $name }}
+  validationActions: [Deny]
+{{- end }}

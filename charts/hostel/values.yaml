@@ -40,6 +40,15 @@ platformExporters:
   #     config: {}  # e.g. tls, headers, sending_queue
   logs: []
 
+# -- Scrape ServiceMonitors that carry `label` (`key=value`), so that teams running
+# platform apps can add their metrics without a change here. Adds a target allocator to
+# the collector with `presets.platformMetrics`, and an admission policy that rejects
+# the label in tenant namespaces. Requires Kubernetes 1.30, `platformExporters.metrics`
+# and `tenantNamespaceSelector.pattern`.
+platformMonitors:
+  enabled: false
+  label: hostel.io/scrape=platform
+
 # -- Request headers for tenant data (all signals), as templates over the tenant
 # variables. Each request holds data with a single set of header values.
 tenantHeaders:

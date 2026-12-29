@@ -82,6 +82,39 @@ helm install hostel hostel/charts/hostel \
 More examples (one destination per environment and datacenter, Kafka topic
 per tenant) are in the comments of `values.yaml`.
 
+## Metrics of platform apps
+
+hostel scrapes pods with the annotation `prometheus.io/scrape: "true"`. For
+apps that bring a ServiceMonitor instead, such as cert-manager, switch on:
+
+```yaml
+platformMonitors:
+  enabled: true
+  label: hostel.io/scrape=platform
+```
+
+The team running the app then only sets the label on its ServiceMonitor, and
+the metrics go to `platformExporters`. For cert-manager's Helm chart:
+
+```yaml
+prometheus:
+  servicemonitor:
+    enabled: true
+    labels: {hostel.io/scrape: platform}
+```
+
+- The label works in every namespace that `tenantNamespaceSelector` does not
+  match. In tenant namespaces an admission policy rejects it, and labelled
+  monitors that existed before are not scraped.
+- Only ServiceMonitors are picked up, not PodMonitors, Probes or ScrapeConfigs.
+- ServiceMonitors that read credentials or certificates from files
+  (`bearerTokenFile`, `caFile`) are ignored, because these files belong to the
+  collector. Credentials from a Secret are untested.
+- Pods on nodes without a `daemon` collector, by default control plane nodes, are
+  not scraped.
+- Requires Kubernetes 1.30 or later. Further settings of the target allocator go
+  in `collectors.daemon.targetAllocator`.
+
 ## Overload
 
 Each collector pod may use 512 MiB of memory (`collectors.<name>.resources`); raise
@@ -346,6 +379,7 @@ Design decisions, validation evidence and open work:
 | opentelemetry-operator.enabled | bool | `true` | Field indicating whether the operator is enabled or not |
 | opentelemetry-operator.manager.collectorImage.repository | string | `"otel/opentelemetry-collector-k8s"` |  |
 | platformExporters | object | `{"logs":[],"metrics":[]}` | Static exporters per signal for data outside tenant namespaces, used by collectors with `presets.platformMetrics` / `presets.platformLogs`. Each entry becomes exporter `<type>/platform-<signal>-<name>`. An empty list disables the signal's platform pipeline; a non-empty list requires `tenantNamespaceSelector.pattern`. |
+| platformMonitors | object | `{"enabled":false,"label":"hostel.io/scrape=platform"}` | Scrape ServiceMonitors that carry `label` (`key=value`), so that teams running platform apps can add their metrics without a change here. Adds a target allocator to the collector with `presets.platformMetrics`, and an admission policy that rejects the label in tenant namespaces. Requires Kubernetes 1.30, `platformExporters.metrics` and `tenantNamespaceSelector.pattern`. |
 | prometheus-node-exporter | object | subchart values, see [values.yaml](./values.yaml) | Configuration for prometheus-node-exporter subchart This will install a daemonset that pulls metric data from each node Read more here about the chart: https://github.com/prometheus-community/helm-charts/tree/main/charts/prometheus-node-exporter |
 | resourceAttributes | object | `{}` | Default resource attributes applied to every collector pipeline (as a `resource/global` processor) and merged into the Instrumentation CR's `resource.resourceAttributes`. Also added to each collector's and the OpAMP Bridge's own `OTEL_RESOURCE_ATTRIBUTES`; a `k8s.cluster.name` set here takes precedence over `clusterName`. Override per collector via `collectors.<name>.resourceAttributes`. |
 | resourceAttributesAction | string | `"upsert"` | Action of the `resource/global` processor for `resourceAttributes`: `upsert` (default) sets the value on all the telemetry; `insert` sets it only when the telemetry doesn't already have the attribute, as a default. Override per collector via `collectors.<name>.resourceAttributesAction`. |

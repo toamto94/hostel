@@ -82,6 +82,39 @@ helm install hostel hostel/charts/hostel \
 More examples (one destination per environment and datacenter, Kafka topic
 per tenant) are in the comments of `values.yaml`.
 
+## Metrics of platform apps
+
+hostel scrapes pods with the annotation `prometheus.io/scrape: "true"`. For
+apps that bring a ServiceMonitor instead, such as cert-manager, switch on:
+
+```yaml
+platformMonitors:
+  enabled: true
+  label: hostel.io/scrape=platform
+```
+
+The team running the app then only sets the label on its ServiceMonitor, and
+the metrics go to `platformExporters`. For cert-manager's Helm chart:
+
+```yaml
+prometheus:
+  servicemonitor:
+    enabled: true
+    labels: {hostel.io/scrape: platform}
+```
+
+- The label works in every namespace that `tenantNamespaceSelector` does not
+  match. In tenant namespaces an admission policy rejects it, and labelled
+  monitors that existed before are not scraped.
+- Only ServiceMonitors are picked up, not PodMonitors, Probes or ScrapeConfigs.
+- ServiceMonitors that read credentials or certificates from files
+  (`bearerTokenFile`, `caFile`) are ignored, because these files belong to the
+  collector. Credentials from a Secret are untested.
+- Pods on nodes without a `daemon` collector, by default control plane nodes, are
+  not scraped.
+- Requires Kubernetes 1.30 or later. Further settings of the target allocator go
+  in `collectors.daemon.targetAllocator`.
+
 ## Overload
 
 Each collector pod may use 512 MiB of memory (`collectors.<name>.resources`); raise
