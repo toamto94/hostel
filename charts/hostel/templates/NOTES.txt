@@ -1,22 +1,41 @@
-OpenTelemetry Kube Stack Helm Chart installation completed successfully!
+{{- /*
+Modified for hostel; based on the opentelemetry-kube-stack chart from
+https://github.com/open-telemetry/opentelemetry-helm-charts (see NOTICE).
+*/ -}}
+{{- $namespace := include "opentelemetry-kube-stack.namespace" . -}}
+hostel {{ .Chart.Version }} is installed in the namespace {{ $namespace }}.
 
-With the features you've enabled, you can:
+Where data goes
+{{- $platform := .Values.platformExporters | default dict }}
+{{- $selector := .Values.tenantNamespaceSelector }}
+{{- if or $selector.pattern $platform.metrics $platform.logs .Values.tenantDestinations }}
+{{- if $selector.pattern }}
+  Tenant namespaces ({{ $selector.matchType }} {{ $selector.pattern }}), first match wins:
+{{- range $destination := .Values.tenantDestinations }}
+    {{ $destination.name }}
+{{- if $destination.match }} if {{ range $i, $key := keys $destination.match | sortAlpha }}{{ if $i }}, {{ end }}{{ $key }}={{ get $destination.match $key | toString }}{{ end }}{{ end }}
+{{- else }}
+    nowhere, because tenantDestinations is empty. Their data is dropped.
+{{- end }}
+{{- end }}
+  All other namespaces and the nodes:
+{{- range $signal := list "metrics" "logs" }}
+    {{ $signal }}: {{ range $i, $exporter := get $platform $signal | default list }}{{ if $i }}, {{ end }}{{ $exporter.name }}{{ else }}not sent anywhere{{ end }}
+{{- end }}
+{{- else }}
+  Nowhere yet: no destination is configured, so the collectors only count what they
+  collect. Set tenantNamespaceSelector, tenantDestinations and the platform exporters:
+  https://github.com/toamto94/hostel/blob/main/charts/hostel/README.md#quick-start
+{{- end }}
 
-{{- if .Values.instrumentation.enabled }}
+Check that it runs
+  kubectl -n {{ $namespace }} get daemonsets
+  After about a minute, every collector should be ready on every node.
 
-* Auto-instrument and auto-configure applications:
-   Add this annotation to your pod specs to inject the OTel SDK and automatic configuration:
-      instrumentation.opentelemetry.io/inject-<language>: {{ include "opentelemetry-kube-stack.namespace" . }}/{{ include "opentelemetry-kube-stack.instrumentation" . }}
-   Replace <language> with: dotnet, go, java, nodejs, python, etc.
-
-* Manually instrument and auto-configure applications:
-   Bundle the OTel SDK in your application containers, then add this annotation for auto-configuration
-   through environment variable injection:
-      instrumentation.opentelemetry.io/inject-sdk: {{ include "opentelemetry-kube-stack.namespace" . }}/{{ include "opentelemetry-kube-stack.instrumentation" . }}
-
-{{ end -}}
-* Manually instrument and manually configure applications:
-   Bundle the OTel SDK in your application containers and manually configure them using:
+Connect applications
+  Container logs, CPU, memory and events: nothing to do.
+  Metrics: annotate the pods with prometheus.io/scrape: "true" and prometheus.io/port.
+  Push with OTLP:
 {{- range $_, $collector := $.Values.collectors -}}
 {{- $collector = (include "opentelemetry-kube-stack.mergeCollector" (dict "root" $ "collector" $collector) | fromYaml) }}
 {{- $merged := (dict "Template" $.Template "Files" $.Files "Chart" $.Chart "clusterRole" $.Values.clusterRole "collector" $collector "Release" $.Release "fullnameOverride" $.Values.fullnameOverride "presets" $.Values.presets "namespace" (include "opentelemetry-kube-stack.namespace" $)  "kubelet" $.Values.kubelet "clusterName" $.Values.clusterName) }}
@@ -25,13 +44,19 @@ With the features you've enabled, you can:
 {{ $endpoint := dig "receivers" "otlp" "protocols" $protocol "endpoint" "" ($collector.config | default dict)}}
 {{- if and $collector.enabled (ne $endpoint "") -}}
 {{- $port := regexFind ":[0-9]+$" $endpoint }}
-   - {{ $protocol }}: {{ $fullname }}-collector.{{ include "opentelemetry-kube-stack.namespace" $ }}.svc.cluster.local{{ $port }}
+    {{ $protocol }}: {{ $fullname }}-collector.{{ $namespace }}.svc.cluster.local{{ $port }}
 {{- end -}}
 {{- end }}
+{{- end }}
+  Traces are accepted, but not stored anywhere by default.
+{{- if .Values.instrumentation.enabled }}
+  Traces and metrics without code changes: annotate the pods with
+    instrumentation.opentelemetry.io/inject-<language>: {{ $namespace }}/{{ include "opentelemetry-kube-stack.instrumentation" . }}
+  where <language> is java, python, nodejs, dotnet, go, ...
+{{- end }}
 
-Learn more about application automatic instrumentation:
-https://opentelemetry.io/docs/platforms/kubernetes/operator/automatic/#add-annotations-to-existing-deployments
-{{ end -}}
+Add tenants, find missing data, upgrade
+  https://github.com/toamto94/hostel/blob/main/docs/operations.md
 
 {{- range $name, $collector := .Values.collectors }}
 {{- $collector = (include "opentelemetry-kube-stack.mergeCollector" (dict "root" $ "collector" $collector) | fromYaml) }}
@@ -55,13 +80,13 @@ https://opentelemetry.io/docs/platforms/kubernetes/operator/automatic/#add-annot
 {{- $recreateCert := dig "admissionWebhooks" "autoGenerateCert" "recreate" true $operatorValues }}
 {{- if and $operatorEnabled (not $certManagerEnabled) $autoGenerateCertEnabled }}
 
-[WARNING] The OpenTelemetry Operator is using auto-generated certificates (valid for {{ $certPeriodDays }} days from installation).
-          After expiration, the Operator's admission webhooks will stop working and the Operator will become non-functional.
-          {{- if $recreateCert }}
-          Certificates can be renewed by running `helm upgrade`.
-          {{- end }}
-          For production environments, it is strongly recommended to use cert-manager instead of auto-generated certificates.
-          More details: https://github.com/open-telemetry/opentelemetry-helm-charts/blob/main/charts/opentelemetry-operator/README.md#tls-certificate-requirement
+The operator's webhook certificate is valid for {{ $certPeriodDays }} days.
+{{- if $recreateCert }} Every
+`helm upgrade` renews it, so run one before that or use cert-manager
+(opentelemetry-operator.admissionWebhooks.certManager.enabled: true).
+{{- else }} After that the operator stops working, so use cert-manager
+(opentelemetry-operator.admissionWebhooks.certManager.enabled: true) or renew it yourself.
+{{- end }}
 {{- end }}
 
 {{- range $name, $collector := .Values.collectors -}}
@@ -95,5 +120,3 @@ https://opentelemetry.io/docs/platforms/kubernetes/operator/automatic/#add-annot
 
 {{ $deprecations }}
 {{- end }}
-
- Happy observing!

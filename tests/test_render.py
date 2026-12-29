@@ -7,7 +7,7 @@ import re
 import pytest
 import yaml
 
-from conftest import CHART, ROOT, VALUES, collectors, helm_template
+from conftest import CHART, ROOT, VALUES, collectors, helm_notes, helm_template
 
 GOLDEN = ROOT / "tests" / "golden"
 EXPORTER = {"name": "x", "type": "otlp_http", "endpoint": "http://x.invalid"}
@@ -26,6 +26,30 @@ def test_readme_quick_start_renders(tmp_path):
     specs = collectors(helm_template(values=yaml.safe_load(blocks[0]), tmp_path=tmp_path))
     pipelines = specs["t-daemon"]["config"]["service"]["pipelines"]
     assert {"metrics/platform", "metrics/tenant", "metrics/tenant-dev-dc1"} <= set(pipelines)
+
+
+def test_install_message_of_the_defaults(tmp_path):
+    """A new user should not be warned about something the chart does itself."""
+    notes = helm_notes(tmp_path)
+    assert notes.startswith("hostel ")
+    assert "no destination is configured" in notes
+    assert "grpc: t-daemon-collector.obs.svc.cluster.local:4317" in notes
+    assert "DEPRECATION" not in notes and "WARNING" not in notes
+
+
+def test_install_message_names_the_destinations(tmp_path):
+    notes = helm_notes(tmp_path, VALUES)
+    values = yaml.safe_load(VALUES.read_text())
+    for destination in values["tenantDestinations"]:
+        assert f"\n    {destination['name']}" in notes
+    assert "no destination is configured" not in notes
+
+
+def test_install_message_reports_old_names_of_the_user(tmp_path):
+    own = {"enabled": True, "suffix": "own", "config": {"processors": {"resourcedetection/env": {}}}}
+    notes = helm_notes(tmp_path, values={"collectors": {"own": own}})
+    assert notes.count("DEPRECATION") == 1
+    assert 'Collector "own": component "resourcedetection/env"' in notes
 
 
 def test_cert_manager_is_optional(tmp_path):

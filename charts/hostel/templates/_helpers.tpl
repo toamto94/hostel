@@ -212,6 +212,10 @@ users migrate to the current lower_snake_case names.
 {{- $names | toYaml }}
 {{- end }}
 
+{{/*
+Warnings for old component names in the values. The chart's own `daemon` and `logs` defaults
+still use `resourcedetection/env`, like upstream, so that name gives no warning there.
+*/}}
 {{- define "opentelemetry-kube-stack.deprecations" -}}
 {{- $warnings := list }}
 {{- $renames := include "opentelemetry-kube-stack.collector.componentRenames" . | fromYamlArray }}
@@ -224,15 +228,16 @@ users migrate to the current lower_snake_case names.
 {{- $newName := $rename.new }}
 {{- $sectionName := $rename.section }}
 {{- $pipelineName := $rename.pipeline }}
+{{- $ownDefault := and (has $collectorName (list "daemon" "logs")) (eq $oldName "resourcedetection/env") }}
 {{- $components := get $config $sectionName | default dict }}
-{{- if hasKey $components $oldName }}
+{{- if and (hasKey $components $oldName) (not $ownDefault) }}
 {{- $warnings = append $warnings (printf "[DEPRECATION] Collector %q: component %q has been renamed to %q. Update your values.yaml. Support for the old name will be removed in a future chart release." $collectorName $oldName $newName) }}
 {{- end }}
 {{- $pipelines := dig "service" "pipelines" dict $config }}
 {{- range $signal, $pipeline := $pipelines }}
 {{- if $pipeline }}
 {{- $items := get $pipeline $pipelineName | default list }}
-{{- if has $oldName $items }}
+{{- if and (has $oldName $items) (not $ownDefault) }}
 {{- $warnings = append $warnings (printf "[DEPRECATION] Collector %q: pipeline %q references renamed component %q. Use %q in your values.yaml. Support for the old name will be removed in a future chart release." $collectorName $signal $oldName $newName) }}
 {{- end }}
 {{- end }}

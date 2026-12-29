@@ -12,9 +12,11 @@ CHART = ROOT / "charts" / "hostel"
 VALUES = ROOT / "tests" / "values" / "multi-tenant.yaml"
 
 
-def helm_template(*value_files, values=None, tmp_path=None):
+def helm_template(*value_files, values=None, tmp_path=None, chart=CHART, show_only=None):
     """Runs `helm template`; `values` is an optional dict layered on top."""
-    command = ["helm", "template", "t", str(CHART), "--namespace", "obs", "--kube-version", "1.34.0"]
+    command = ["helm", "template", "t", str(chart), "--namespace", "obs", "--kube-version", "1.34.0"]
+    if show_only:
+        command += ["--show-only", show_only]
     for path in value_files:
         command += ["-f", str(path)]
     if values is not None:
@@ -52,3 +54,19 @@ def otelcol():
     version = subprocess.run([binary, "--version"], capture_output=True, text=True, check=True).stdout
     assert re.search(rf"\b{re.escape(str(tag))}\b", version), f"chart uses {tag}, binary is {version}"
     return binary
+
+
+def helm_notes(tmp_path, *value_files, values=None):
+    """Returns the text shown after `helm install`. `helm template` leaves NOTES.txt out, so
+    this renders a copy of the chart that has the text in a ConfigMap."""
+    chart = tmp_path / "chart"
+    shutil.copytree(CHART, chart)
+    notes = chart / "templates" / "NOTES.txt"
+    (chart / "templates" / "_notes.tpl").write_text('{{- define "notes" -}}\n' + notes.read_text() + "{{- end }}")
+    notes.unlink()
+    (chart / "templates" / "notes.yaml").write_text(
+        'apiVersion: v1\nkind: ConfigMap\nmetadata: {name: notes}\ndata: {text: {{ include "notes" . | toJson }}}\n'
+    )
+    result = helm_template(*value_files, values=values, tmp_path=tmp_path, chart=chart, show_only="templates/notes.yaml")
+    assert result.returncode == 0, result.stderr
+    return yaml.safe_load(result.stdout)["data"]["text"]
