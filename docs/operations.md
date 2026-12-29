@@ -25,8 +25,8 @@ examples use namespaces like `id001-shop-dev-dc1`: tenant `id001`, environment
   Loki for logs. hostel does not install backends.
 - A namespace naming rule that tells tenants apart. Everything else depends on it.
 - About 1.3 GB of free disk per log backend on every node, below `/var/lib/otelcol`.
-  Container logs wait there while a backend is down, see "When a backend is down" in
-  the chart README.
+  Container logs wait there while a backend is down, see
+  [When a backend is down](overload.md#when-a-backend-is-down).
 - If the cluster enforces Pod Security Standards, the `hostel` namespace needs the
   level `privileged`: the `logs` collector runs as root and reads log files of the
   node, and node-exporter uses the host network.
@@ -148,7 +148,7 @@ kube-prometheus-stack, manages the `monitoring.coreos.com` definitions. In that
 case also set `crds.installPrometheus: false`.
 
 Run `helm upgrade` at least once a year, because it renews the operator's webhook
-certificate, or use cert-manager (see "Limitations" in the chart README).
+certificate, or use cert-manager (see [Limitations](../charts/hostel/README.md#limitations)).
 
 To uninstall:
 
@@ -349,7 +349,7 @@ kubectl -n hostel get $C
 - No collector: the node has a taint that the collectors do not tolerate, see [Install](#1-write-the-values).
 - Not ready or restarting: `kubectl -n hostel logs $C --previous` and
   `kubectl -n hostel describe $C`. `OOMKilled` means it needs more memory, see
-  "Overload" in the chart README.
+  [Backend outages and overload](overload.md).
 
 ### 3. What does the collector count?
 
@@ -378,13 +378,13 @@ tenant: `printf id001 | md5sum | cut -c1` prints it for the tenant `id001`. The 
 | `exporter_sent_*` of the expected exporter | The backend accepted the data. | Check the tenant header and time range of your query. |
 | `exporter_sent_*` with `debug/tenant-unmatched` | Tenant data without a destination was **dropped**. | Add or fix the entry in `tenantDestinations`. |
 | `exporter_sent_*` with `debug/near-miss` | A namespace looks like a tenant, but does not match the pattern. | See [Report misspelled names](#report-misspelled-names). |
-| `processor_filter_*` with the name of your own filter | Your filter **dropped** data. | Expected, if its conditions are right. See "Change data before it is sent" in the chart README. |
+| `processor_filter_*` with the name of your own filter | Your filter **dropped** data. | Expected, if its conditions are right. See [Change data before it is sent](customize.md). |
 | `exporter_send_failed_*` | The backend refused the data and it was **dropped**. | Read the error, step 4. |
 | `exporter_queue_size` | Data waits, the backend is slow or down. | Read the error, step 4. |
-| `exporter_enqueue_failed_*` | The queue is full and data was **dropped**. | Fix the backend, see "Overload" in the chart README. |
-| `receiver_refused_*` | The collector is short of memory. | See "Overload" in the chart README. |
+| `exporter_enqueue_failed_*` | The queue is full and data was **dropped**. | Fix the backend, see [Backend outages and overload](overload.md). |
+| `receiver_refused_*` | The collector is short of memory. | See [Backend outages and overload](overload.md). |
 | `processor_filter_*` with `unattributed` in `filter` | Pushed data without a known pod was **dropped**. | See [Pushed data](#pushed-data-otlp). |
-| `processor_filter_*` with `filter/claimed-namespace-metrics` | An own scrape job or a monitor delivered metrics whose `namespace` label names a tenant, and they were **dropped**. | If the job may do that, see "Own scrape jobs" in the chart README. |
+| `processor_filter_*` with `filter/claimed-namespace-metrics` | An own scrape job or a monitor delivered metrics whose `namespace` label names a tenant, and they were **dropped**. | If the job may do that, see [Own scrape jobs](metrics.md#own-scrape-jobs). |
 | `processor_filter_*` with `filter/old-events` | Normal after a restart: events that were already sent. | See [Kubernetes events](#kubernetes-events). |
 | `processor_filter_*` with `filter/tenant-*` or `filter/platform-*` | Normal: each path skips the data of the other one. | Nothing. |
 
@@ -405,7 +405,7 @@ kubectl -n hostel logs $C --since=10m |
 | `Dropping data` with status code 404 | The path is wrong. | The endpoint of Mimir and Loki ends in `/otlp`, without `/v1/logs` or `/v1/metrics`. |
 | `UNKNOWN_TOPIC_ID` | The Kafka topic was deleted and created again. The data waits. | Restart the collector's pods. Container logs that wait on disk are then sent; what waits in the `daemon` collector is lost. |
 | `Partial success response` | The backend refused some of the data and says why. | Often a limit of the tenant or a sample that is too old. |
-| `Memory usage is above soft limit` | New data is refused until memory is free again. | See "Overload" in the chart README. |
+| `Memory usage is above soft limit` | New data is refused until memory is free again. | See [Backend outages and overload](overload.md). |
 
 If the collector neither counts nor logs anything for the pod, continue with the
 kind of data that is missing.
@@ -436,8 +436,8 @@ Query `up{namespace="<namespace>"}` in the tenant's backend:
 - **No result**: the pod is not picked up. The annotations must be on the pod
   (`spec.template.metadata` of a Deployment), and `"true"` needs the quotes.
 
-ServiceMonitors only work for platform apps, see "Metrics of platform apps" in the
-chart README. In tenant namespaces, use the annotations.
+ServiceMonitors only work for platform apps, see
+[Platform apps with a ServiceMonitor](metrics.md#platform-apps-with-a-servicemonitor). In tenant namespaces, use the annotations.
 
 ### Container logs
 

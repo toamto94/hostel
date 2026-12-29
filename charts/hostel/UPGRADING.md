@@ -125,7 +125,7 @@ Only for installations from a checkout older than the first release.
   target allocator, with only the permissions its config needs. Bindings of your own to
   the old role stop working.
 - Add rules to `clusterRole.rules` for components that the chart does not know (see
-  "Permissions" in the README), for example the Kubernetes resolver of the
+  [Permissions](https://github.com/toamto94/hostel/blob/main/docs/permissions.md)), for example the Kubernetes resolver of the
   `loadbalancing` exporter, or receivers inside a `receiver_creator`.
 - The target allocator can no longer read Secrets, which monitors with credentials from
   a Secret need.
