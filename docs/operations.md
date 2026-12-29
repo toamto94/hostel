@@ -51,6 +51,8 @@ kubectl get namespaces -o name | sed 's|^namespace/||' |
   perl -ne 'print((/^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod)-(?P<dc>dc1|dc2))$/ ? "tenant    " : "platform  ") . $_)'
 ```
 
+To find such names later, too, see [Report misspelled names](#report-misspelled-names).
+
 If a backend needs a login, keep it in a Secret in the `hostel` namespace and
 pass it on as an environment variable:
 
@@ -162,6 +164,38 @@ Nothing changes in hostel, and nothing restarts:
    in Mimir shows annotated pods, `{k8s_namespace_name="id004-shop-dev-dc1"}` in
    Loki shows the logs. Query with the tenant's header.
 
+### Report misspelled names
+
+`id001-myns-dve-dc1` is a platform namespace for hostel, because `dve` is no
+environment. Describe names that are meant to be tenants with a second, looser regex:
+
+```yaml
+tenantNamespaceSelector:
+  nearMiss:
+    pattern: "id-?[0-9].*"
+    action: warn
+```
+
+It must also match the whole name, and tenant namespaces may match it, too. It must
+not match real platform namespaces.
+
+| `action` | Data of a namespace that only matches `nearMiss.pattern` |
+| --- | --- |
+| `warn` (default) | goes to the platform backends and is reported |
+| `drop` | is dropped and reported, so it never gets to the platform team |
+
+The report is in the log of the collector on the pod's node, with the number of
+items per namespace. This lists the names:
+
+```console
+kubectl -n hostel logs --prefix --tail=-1 --since=1h --max-log-requests=100 \
+  -l 'app.kubernetes.io/name in (hostel-daemon-collector, hostel-logs-collector)' |
+  grep -o 'hostel.near_miss[^}]*}' | sort | uniq -c
+```
+
+It works only for signals with `platformExporters`. To fix a name, create the namespace
+again with the right one; Kubernetes cannot rename it.
+
 ### A new environment, datacenter or name pattern
 
 Extend the pattern and add the destination in the same upgrade. Each group name may
@@ -218,7 +252,7 @@ first, and shorten the pattern only when its namespaces are gone.
 
 | Symptom | Likely cause |
 | --- | --- |
-| Data of one namespace is in the platform backend | The name does not match the whole `tenantNamespaceSelector` pattern. |
+| Data of one namespace is in the platform backend | The name does not match the whole `tenantNamespaceSelector` pattern, see [Report misspelled names](#report-misspelled-names). |
 | All data of one namespace is missing | No destination matches (step 3), or you query with the wrong tenant header. |
 | All data of one backend is missing | The backend is down or refuses the data (steps 3 and 4). |
 | All data of one node is missing | No collector runs there (step 2). |
@@ -270,6 +304,8 @@ Exporters are named `<type>/tenant-<destination>-<signal>-<name>` and
 | --- | --- | --- |
 | `exporter_sent_*` of the expected exporter | The backend accepted the data. | Check the tenant header and time range of your query. |
 | `exporter_sent_*` with `debug/tenant-unmatched` | Tenant data without a destination was **dropped**. | Add or fix the entry in `tenantDestinations`. |
+| `exporter_sent_*` with `debug/near-miss` | A namespace looks like a tenant, but does not match the pattern. | See [Report misspelled names](#report-misspelled-names). |
+| `processor_filter_*` with `filter/near-miss-*` | Data of such a namespace was **dropped** (`action: drop`). | The same. |
 | `exporter_send_failed_*` | The backend refused the data and it was **dropped**. | Read the error, step 4. |
 | `exporter_queue_size` | Data waits, the backend is slow or down. | Read the error, step 4. |
 | `exporter_enqueue_failed_*` | The queue is full and data was **dropped**. | Fix the backend, see "Overload" in the chart README. |

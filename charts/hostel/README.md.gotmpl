@@ -35,6 +35,11 @@ node-exporter.
   matching `tenantDestinations` entry; everything else goes to
   `platformExporters`. Tenant data never reaches platform exporters; tenant
   data without a destination is dropped and counted.
+- **Misspelled tenant names**: a namespace that does not match the whole pattern
+  counts as a platform namespace. With `tenantNamespaceSelector.nearMiss.pattern`, a
+  looser regex, the collectors report such names in their log, and with
+  `action: drop` they also drop the data. See
+  [Report misspelled names](https://github.com/toamto94/hostel/blob/main/docs/operations.md#report-misspelled-names).
 - **Pushed data** belongs to the namespace of the pod that opened the connection.
   Pod and namespace attributes set by the sender are replaced, and a `namespace`
   label on pushed metrics does not select a tenant. A gateway that forwards data

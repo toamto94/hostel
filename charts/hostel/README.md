@@ -35,6 +35,11 @@ node-exporter.
   matching `tenantDestinations` entry; everything else goes to
   `platformExporters`. Tenant data never reaches platform exporters; tenant
   data without a destination is dropped and counted.
+- **Misspelled tenant names**: a namespace that does not match the whole pattern
+  counts as a platform namespace. With `tenantNamespaceSelector.nearMiss.pattern`, a
+  looser regex, the collectors report such names in their log, and with
+  `action: drop` they also drop the data. See
+  [Report misspelled names](https://github.com/toamto94/hostel/blob/main/docs/operations.md#report-misspelled-names).
 - **Pushed data** belongs to the namespace of the pod that opened the connection.
   Pod and namespace attributes set by the sender are replaced, and a `namespace`
   label on pushed metrics does not select a tenant. A gateway that forwards data
@@ -447,7 +452,7 @@ Design decisions, validation evidence and open work:
 | tenantDestinations | list | `[]` | Destinations for tenant data, used by collectors with `presets.tenantMetrics` / `presets.tenantLogs`. The first entry whose `match` (variable: value or list of values; empty matches all) fits the data receives it; tenant data without a match, or matching an entry without exporters for its signal, is dropped and counted by the `debug/tenant-unmatched` exporter. Exporters are listed per signal and become `<type>/tenant-<destination>-<signal>-<name>`; with `tenantHeaders`, `config.auth` and `config.wal` are not supported unless the exporter sets `tenantHeaders: false` (required for exporters without HTTP/gRPC auth, e.g. `kafka`). |
 | tenantHeaders | object | `{"X-Scope-OrgID":"{tenant}"}` | Request headers for tenant data (all signals), as templates over the tenant variables. Each request holds data with a single set of header values. |
 | tenantMetadata | object | `{}` | Request metadata for tenant data (all signals), as templates over the tenant variables, for exporters that read client metadata, e.g. Kafka `logs.topic_from_metadata_key: topic`. |
-| tenantNamespaceSelector | object | `{"matchType":"prefix","pattern":""}` | Select tenant namespaces by prefix or regex; an empty pattern disables selection. A regex must match the whole namespace name. Named groups become variables for `tenantHeaders` and `tenantDestinations`, together with `{namespace}` and `{tenant}` (the group `tenant`, otherwise the namespace name). Use each group name only once. |
+| tenantNamespaceSelector | object | `{"matchType":"prefix","nearMiss":{"action":"warn","pattern":""},"pattern":""}` | Select tenant namespaces by prefix or regex; an empty pattern disables selection. A regex must match the whole namespace name. Named groups become variables for `tenantHeaders` and `tenantDestinations`, together with `{namespace}` and `{tenant}` (the group `tenant`, otherwise the namespace name). Use each group name only once. `nearMiss.pattern` is an optional, looser regex for names that look like a tenant namespace. Data of namespaces that match it but not `pattern` is reported in the collector's log and goes to `platformExporters` (`action: warn`) or is dropped (`drop`). |
 
 ## License
 
