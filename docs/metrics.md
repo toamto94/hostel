@@ -15,7 +15,7 @@ platformMonitors:
 ```
 
 The team running the app then only sets the label on its ServiceMonitor, and
-the metrics go to `platformExporters`. For cert-manager's Helm chart:
+the metrics go to `platformDestination`. For cert-manager's Helm chart:
 
 ```yaml
 prometheus:

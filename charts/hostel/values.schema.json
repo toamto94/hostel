@@ -1388,7 +1388,7 @@
               "additionalProperties": false,
               "properties": {
                 "enabled": {
-                  "description": "Adds a `metrics/platform` pipeline exporting metrics outside tenant namespaces to `platformExporters.metrics`.",
+                  "description": "Adds a `metrics/platform` pipeline exporting metrics outside tenant namespaces to `platformDestination.exporters.metrics`.",
                   "type": "boolean"
                 }
               }
@@ -1415,7 +1415,7 @@
               "additionalProperties": false,
               "properties": {
                 "enabled": {
-                  "description": "Adds a `logs/platform` pipeline exporting logs outside tenant namespaces to `platformExporters.logs`.",
+                  "description": "Adds a `logs/platform` pipeline exporting logs outside tenant namespaces to `platformDestination.exporters.logs`.",
                   "type": "boolean"
                 }
               }
@@ -4829,6 +4829,25 @@
               ]
             }
           },
+          "processors": {
+            "description": "Processors per signal that run after the tenant is known, by name; define them in `defaultCRConfig.config.processors`.",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "metrics": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "logs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "exporters": {
             "type": "object",
             "additionalProperties": false,
@@ -4933,8 +4952,7 @@
               "type": "string"
             },
             "action": {
-              "type": "string",
-              "enum": ["warn", "drop"]
+              "description": "Removed; `drop` fails with a hint."
             }
           }
         }
@@ -4955,61 +4973,87 @@
         }
       }
     },
-    "platformExporters": {
-      "description": "Static exporters per signal for data outside tenant namespaces. An empty list disables the signal's platform pipeline.",
+    "platformDestination": {
+      "description": "Destination of data outside tenant namespaces.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "metrics": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "name",
-              "type"
-            ],
-            "properties": {
-              "name": {
-                "type": "string",
-                "pattern": "^[a-z0-9]([a-z0-9_-]*[a-z0-9])?$"
-              },
-              "type": {
-                "type": "string",
-                "minLength": 1
-              },
-              "endpoint": {
+        "processors": {
+          "description": "Processors per signal that run after the tenant is known, by name; define them in `defaultCRConfig.config.processors`.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "metrics": {
+              "type": "array",
+              "items": {
                 "type": "string"
-              },
-              "config": {
-                "type": "object"
+              }
+            },
+            "logs": {
+              "type": "array",
+              "items": {
+                "type": "string"
               }
             }
           }
         },
-        "logs": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "name",
-              "type"
-            ],
-            "properties": {
-              "name": {
-                "type": "string",
-                "pattern": "^[a-z0-9]([a-z0-9_-]*[a-z0-9])?$"
-              },
-              "type": {
-                "type": "string",
-                "minLength": 1
-              },
-              "endpoint": {
-                "type": "string"
-              },
-              "config": {
-                "type": "object"
+        "exporters": {
+          "description": "Exporters per signal. An empty list disables the signal's platform pipeline.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "metrics": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "type"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9]([a-z0-9_-]*[a-z0-9])?$"
+                  },
+                  "type": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "endpoint": {
+                    "type": "string"
+                  },
+                  "config": {
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            "logs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "type"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9]([a-z0-9_-]*[a-z0-9])?$"
+                  },
+                  "type": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "endpoint": {
+                    "type": "string"
+                  },
+                  "config": {
+                    "type": "object"
+                  }
+                }
               }
             }
           }

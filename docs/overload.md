@@ -18,7 +18,7 @@ this for busy nodes. The other settings follow from the limit:
 
 - **Container logs** wait in a queue on the node's disk, so other tenants are not
   delayed and a restart of the collector loses nothing from the queue. This applies
-  to OTLP exporters (`otlp_http`, `otlp_grpc`) of the `logs` collector.
+  to the OTLP (`otlp_http`, `otlp_grpc`) and `kafka` exporters of the `logs` collector.
 - **Metrics, pushed data and events** of the `daemon` collector also wait on disk, but in
   a temporary volume of the pod (`emptyDir`), so that this collector needs no root. The
   data survives a crash of the collector, but not the deletion of the pod, for example by
@@ -66,8 +66,9 @@ For container logs:
 
 The tenants of a destination are spread over 16 queues by a hash of the `tenant`
 variable. A tenant that sends more than the backend accepts fills only its own queue.
-New tenants need no config change. This applies to OTLP exporters;
-`splitTenantQueues: false` goes back to one queue.
+New tenants need no config change. This applies to OTLP exporters, not to `kafka`, where
+the tenants of a destination share one queue; `splitTenantQueues: false` goes back to one
+queue.
 
 - **Shared queues:** two tenants have a 1 in 16 chance of using the same queue, and then
   still delay each other. The exporter name ends in the queue, the first digit of the
@@ -87,14 +88,15 @@ New tenants need no config change. This applies to OTLP exporters;
 
 The `metrics` and `logs` pipelines, which only print a summary with the `debug`
 exporter, are left out when a platform or tenant path replaces them. Give such a
-pipeline another exporter to keep it.
+pipeline another `debug` exporter to keep it. Any other exporter there stops the
+installation with an error, because it would receive the data of all tenants.
 
 ## Alerts for lost data
 
 The `daemon` collector scrapes the metrics of all collectors on its node (job
-`hostel-collector`) and sends them to `platformExporters.metrics`, including the
+`hostel-collector`) and sends them to `platformDestination.exporters.metrics`, including the
 counters of dropped data. Example alerts:
-[docs/alerts.yaml](alerts.yaml).
+[alerts.yaml](alerts.yaml).
 
 For this, every pod in the cluster can read the collectors' metrics on port 8888
 without a login. They contain counters and the names of your destinations, but no

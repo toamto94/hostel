@@ -5,7 +5,7 @@
   warnings, and that `design.md` was long and out of date.
 - **README:** starts with what hostel is, that nobody needs the upstream chart next to it, and
   the quick start. The reference parts moved to `docs/routing.md`, `docs/metrics.md`,
-  `docs/overload.md` and `docs/permissions.md`; nothing was left out on purpose.
+  `docs/customize.md`, `docs/overload.md` and `docs/permissions.md`; nothing was left out on purpose.
 - **Install message:** names the destinations, the OTLP endpoints and the next steps, and says
   so if no destination is configured.
 - **Deprecation warnings:** all six came from the name `resourcedetection/env` in the chart's

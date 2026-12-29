@@ -45,9 +45,10 @@ and namespace names that tell tenants apart. This example is for names like
          metrics: [{name: mimir, type: otlp_http, endpoint: https://mimir-dev.dc1.example.com/otlp}]
          logs: [{name: loki, type: otlp_http, endpoint: https://loki-dev.dc1.example.com/otlp}]
    # Where the data of all other namespaces and of the nodes goes.
-   platformExporters:
-     metrics: [{name: central, type: otlp_http, endpoint: https://mimir-platform.example.com/otlp}]
-     logs: [{name: central, type: otlp_http, endpoint: https://loki-platform.example.com/otlp}]
+   platformDestination:
+     exporters:
+       metrics: [{name: central, type: otlp_http, endpoint: https://mimir-platform.example.com/otlp}]
+       logs: [{name: central, type: otlp_http, endpoint: https://loki-platform.example.com/otlp}]
    ```
 
 2. Install the chart. Use the file, not `--set`, because the values contain braces:
@@ -78,7 +79,7 @@ an unreleased state, clone the repository and use the path `charts/hostel` inste
 ```text
 container logs ──► logs collector ───┐                    ┌─► tenant: first match in tenantDestinations
                                      ├─► which namespace? ┤
-metrics, OTLP, ──► daemon collector ─┘                    └─► all others: platform exporters
+metrics, OTLP, ──► daemon collector ─┘                    └─► all others: platformDestination
 events
 ```
 
@@ -90,7 +91,7 @@ events
 - **Tenant data never goes to the platform backends.** If no destination matches, it is
   dropped and counted. A misspelled namespace name does not match the pattern, so its data
   goes to the platform backends.
-- **Data waits on the node's disk** while an OTLP backend is down.
+- **Data waits on the node's disk** while an OTLP or Kafka backend is down.
 - **Traces** are accepted, but not routed by tenant yet and not stored anywhere by default.
 
 ## Where to look things up
@@ -100,6 +101,7 @@ events
 | How do I install, upgrade, add tenants or find missing data? | [Install and operate](https://github.com/toamto94/hostel/blob/main/docs/operations.md) |
 | Which tenant does data belong to, and when is it dropped? | [Routing](https://github.com/toamto94/hostel/blob/main/docs/routing.md) |
 | How do I scrape ServiceMonitors or add my own scrape jobs? | [Scrape more metrics](https://github.com/toamto94/hostel/blob/main/docs/metrics.md) |
+| How do I filter data or change its format before it is sent? | [Change data before it is sent](https://github.com/toamto94/hostel/blob/main/docs/customize.md) |
 | What happens when a backend is down or a tenant sends too much? | [Backend outages and overload](https://github.com/toamto94/hostel/blob/main/docs/overload.md) |
 | What may the collectors read in the cluster? | [Permissions](https://github.com/toamto94/hostel/blob/main/docs/permissions.md) |
 | What changes with a new version? | [Upgrade notes](https://github.com/toamto94/hostel/blob/main/charts/hostel/UPGRADING.md) |
@@ -110,7 +112,7 @@ events
 
 - Tenants are recognized by the names of their namespaces only.
 - All tenants on a node share the memory and CPU of its collectors. Exporters that cannot
-  wait on disk (not OTLP) can fill the memory while their backend is down, and then new
+  wait on disk (other than OTLP and `kafka`) can fill the memory while their backend is down, and then new
   data of all tenants is refused until there is room again, see
   [Backend outages and overload](https://github.com/toamto94/hostel/blob/main/docs/overload.md).
 - The operator webhook certificate is self-signed and expires after 365 days;

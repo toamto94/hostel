@@ -11,17 +11,18 @@ tenantNamespaceSelector:
 tenantHeaders:
   X-Scope-OrgID: "{tenant}"
 # Platform data shares the prod backends under its own `platform` org.
-platformExporters:
-  metrics:
-    - name: mimir
-      type: otlp_http
-      endpoint: http://mimir-prod.backends.svc.cluster.local:8080/otlp
-      config: {headers: {X-Scope-OrgID: platform}}
-  logs:
-    - name: loki
-      type: otlp_http
-      endpoint: http://loki-prod.backends.svc.cluster.local:3100/otlp
-      config: {headers: {X-Scope-OrgID: platform}}
+platformDestination:
+  exporters:
+    metrics:
+      - name: mimir
+        type: otlp_http
+        endpoint: http://mimir-prod.backends.svc.cluster.local:8080/otlp
+        config: {headers: {X-Scope-OrgID: platform}}
+    logs:
+      - name: loki
+        type: otlp_http
+        endpoint: http://loki-prod.backends.svc.cluster.local:3100/otlp
+        config: {headers: {X-Scope-OrgID: platform}}
 tenantDestinations:
   - name: dev
     match: {env: dev}

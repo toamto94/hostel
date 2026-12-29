@@ -70,3 +70,9 @@ def helm_notes(tmp_path, *value_files, values=None):
     result = helm_template(*value_files, values=values, tmp_path=tmp_path, chart=chart, show_only="templates/notes.yaml")
     assert result.returncode == 0, result.stderr
     return yaml.safe_load(result.stdout)["data"]["text"]
+
+
+def readme_examples():
+    """The complete values in the docs: the quick start, then own processors."""
+    text = "".join(p.read_text() for p in (CHART / "README.md.gotmpl", ROOT / "docs" / "customize.md"))
+    return [yaml.safe_load(b) for b in re.findall(r"```yaml\n(.*?)```", text, re.S) if "tenantDestinations" in b]

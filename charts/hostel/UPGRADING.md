@@ -3,6 +3,55 @@
 This file was modified for hostel. The sections with versions below come from the
 upstream opentelemetry-kube-stack chart (see NOTICE).
 
+## hostel 0.2.0 to the next version
+
+Values with `platformExporters` or `nearMiss.action: drop` stop the upgrade with an error
+until you change them as described here. All collectors restart.
+
+### `platformExporters` is now `platformDestination.exporters`
+
+The platform destination now looks like a tenant destination. Move the content one level
+down; the entries stay the same:
+
+```yaml
+# before
+platformExporters:
+  metrics: [{name: central, type: otlp_http, endpoint: https://mimir.example.com/otlp}]
+
+# after
+platformDestination:
+  exporters:
+    metrics: [{name: central, type: otlp_http, endpoint: https://mimir.example.com/otlp}]
+```
+
+Exporter names and queues do not change, so waiting data is still sent.
+
+### `nearMiss.action` is removed
+
+Misspelled names are always reported. Remove `action: warn`. Replace `action: drop` with a
+filter in `platformDestination.processors`, see
+[Report misspelled names](https://github.com/toamto94/hostel/blob/main/docs/operations.md#report-misspelled-names).
+
+### Own pipelines cannot bypass the routing
+
+If a collector routes a signal, an own metrics or logs pipeline with the same
+receiver and an exporter other than `debug` now fails, because it would send the data of
+all tenants to one place. Use `processors` and `exporters` of a destination instead, or
+give the pipeline a receiver of its own.
+
+### Tenant attributes are now called `hostel.*`
+
+This affects you only if your own processors read them: `mt.ns` is now `hostel.namespace`,
+`mt.tenant` is `hostel.tenant`, and `mt.g.<group>` is `hostel.<group>`. Processors that you
+inserted after `queue_batch` belong in `processors` of a destination now.
+
+### Kafka exporters wait on disk
+
+- `kafka` exporters now use the same disk space as OTLP exporters while the brokers are
+  down: up to 1000 MiB of container logs, and 200 MiB per signal in the `daemon` collector,
+  per exporter and node. Check the free disk space.
+- They no longer need `tenantHeaders: false`. It does no harm.
+
 ## hostel 0.1.0 to 0.2.0
 
 **Upgrade while all backends work.** Otherwise container logs that wait for a tenant's

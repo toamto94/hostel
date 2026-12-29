@@ -7,7 +7,7 @@ import re
 import pytest
 import yaml
 
-from conftest import CHART, ROOT, VALUES, collectors, helm_notes, helm_template
+from conftest import CHART, ROOT, VALUES, collectors, helm_notes, helm_template, readme_examples
 
 GOLDEN = ROOT / "tests" / "golden"
 EXPORTER = {"name": "x", "type": "otlp_http", "endpoint": "http://x.invalid"}
@@ -20,10 +20,7 @@ def test_ci_samples_render(path):
 
 
 def test_readme_quick_start_renders(tmp_path):
-    readme = (CHART / "README.md.gotmpl").read_text()
-    blocks = [b for b in re.findall(r"```yaml\n(.*?)```", readme, re.S) if "tenantDestinations" in b]
-    assert len(blocks) == 1
-    specs = collectors(helm_template(values=yaml.safe_load(blocks[0]), tmp_path=tmp_path))
+    specs = collectors(helm_template(values=readme_examples()[0], tmp_path=tmp_path))
     pipelines = specs["t-daemon"]["config"]["service"]["pipelines"]
     assert {"metrics/platform", "metrics/tenant", "metrics/tenant-dev-dc1"} <= set(pipelines)
 
@@ -46,7 +43,9 @@ def test_install_message_names_the_destinations(tmp_path):
 
 
 def test_install_message_reports_old_names_of_the_user(tmp_path):
-    own = {"enabled": True, "suffix": "own", "config": {"processors": {"resourcedetection/env": {}}}}
+    pipeline = {"receivers": ["otlp"], "processors": ["memory_limiter"], "exporters": ["debug"]}
+    config = {"processors": {"resourcedetection/env": {}}, "service": {"pipelines": {"traces": pipeline}}}
+    own = {"enabled": True, "suffix": "own", "config": config}
     notes = helm_notes(tmp_path, values={"collectors": {"own": own}})
     assert notes.count("DEPRECATION") == 1
     assert 'Collector "own": component "resourcedetection/env"' in notes
@@ -98,9 +97,9 @@ def test_collector_config_matches_golden(rendered, name):
 @pytest.mark.parametrize(
     "template, expression",
     [
-        ("{tenant|upper}", 'ToUpperCase(log.attributes["mt.tenant"])'),
-        ("{namespace | lower}", 'ToLowerCase(log.attributes["mt.ns"])'),
-        ("{env|upper}/{dc}", 'Concat([ToUpperCase(log.attributes["mt.g.env"]), "/", log.attributes["mt.g.dc"]], "")'),
+        ("{tenant|upper}", 'ToUpperCase(log.attributes["hostel.tenant"])'),
+        ("{namespace | lower}", 'ToLowerCase(log.attributes["hostel.namespace"])'),
+        ("{env|upper}/{dc}", 'Concat([ToUpperCase(log.attributes["hostel.env"]), "/", log.attributes["hostel.dc"]], "")'),
     ],
 )
 def test_templates_can_change_case(tmp_path, template, expression):
@@ -141,7 +140,7 @@ def test_memory_limiter_comes_first(rendered):
             assert (pipeline["processors"][:1] == ["memory_limiter"]) != fed_by_connector, name
 
 
-def test_base_pipeline_stays_if_it_has_an_own_exporter(tmp_path):
+def test_base_pipeline_stays_if_it_has_an_own_debug_exporter(tmp_path):
     pipelines = {"logs": {"exporters": ["debug", "debug/all"]}}
     overlay = {"collectors": {"daemon": {"config": {"exporters": {"debug/all": {}}, "service": {"pipelines": pipelines}}}}}
     config = collectors(helm_template(VALUES, values=overlay, tmp_path=tmp_path))["t-daemon"]["config"]
@@ -200,7 +199,7 @@ def test_platform_monitors_are_off_by_default():
 )
 def test_platform_monitors_exclude_tenants(tmp_path, selector, tenants, others):
     """The admission policy and the scrape rules use the same namespaces as the routing."""
-    values = {**MONITORS, "tenantNamespaceSelector": selector, "platformExporters": {"metrics": [EXPORTER]}}
+    values = {**MONITORS, "tenantNamespaceSelector": selector, "platformDestination": {"exporters": {"metrics": [EXPORTER]}}}
     result = helm_template(values=values, tmp_path=tmp_path)
     allocator = collectors(result)["t-daemon"]["targetAllocator"]
     assert allocator["allocationStrategy"] == "per-node"
@@ -250,15 +249,16 @@ DISK = {"storage": "file_storage/queue", "sizer": "bytes", "queue_size": 1000 * 
         ({"config": {"sending_queue": {"batch": {"min_size": 9}}}},
          {**DISK, "batch": {"min_size": 9, "sizer": "items"}}, "1h"),
         ({"config": {"sending_queue": {"enabled": False}}}, {"enabled": False}, None),
-        ({"type": "kafka"}, None, None),
+        ({"type": "kafka"}, DISK, "1h"),
+        ({"type": "file"}, None, None),
     ],
 )
 def test_log_queue_is_on_disk(tmp_path, exporter, queue, retry):
     exporters = {"logs": [{**EXPORTER, **exporter}]}
-    overlay = {"collectors": {"daemon": NO_DISK}, "tenantHeaders": {"X-Scope-OrgID": None}, "platformExporters": exporters, "tenantDestinations": [{"name": "d", "exporters": exporters}]}
+    overlay = {"collectors": {"daemon": NO_DISK}, "tenantHeaders": {"X-Scope-OrgID": None}, "platformDestination": {"exporters": exporters}, "tenantDestinations": [{"name": "d", "exporters": exporters}]}
     specs = collectors(helm_template(VALUES, values=overlay, tmp_path=tmp_path))
     kind = exporter.get("type", EXPORTER["type"])
-    split = queue is not None and queue.get("enabled", True)
+    split = kind == EXPORTER["type"] and queue.get("enabled", True)
     for name in (f"{kind}/platform-logs-x", f"{kind}/tenant-d-logs-x" + (".0" if split else "")):
         config = specs["t-logs"]["config"]["exporters"][name]
         actual = config.get("sending_queue")
@@ -299,8 +299,9 @@ def test_queue_size_is_the_total(tmp_path, queue, size):
 
 
 def test_only_otlp_exporters_are_split(tmp_path):
-    kafka = {"name": "k", "type": "kafka", "tenantHeaders": False}
+    kafka = {"name": "k", "type": "kafka"}
     config, exporters = tenant_exporters(tmp_path, "logs", [kafka, EXPORTER])
+    assert "auth" not in exporters["kafka/tenant-d-logs-k"]  # Kafka has its own login settings
     assert set(exporters) == {"kafka/tenant-d-logs-k", *(f"otlp_http/tenant-d-logs-x.{d}" for d in DIGITS)}
     for digit in DIGITS:
         pipeline = config["service"]["pipelines"][f"logs/tenant-d.{digit}"]
@@ -317,7 +318,7 @@ def test_queues_can_stay_shared(tmp_path):
 def test_metrics_are_sent_in_order(tmp_path):
     own = {**EXPORTER, "name": "own", "config": {"sending_queue": {"num_consumers": 4}}}
     platform = {"metrics": [EXPORTER, {"name": "k", "type": "kafka"}]}
-    config, exporters = tenant_exporters(tmp_path, "metrics", [EXPORTER, own], platformExporters=platform, collectors={"daemon": NO_DISK})
+    config, exporters = tenant_exporters(tmp_path, "metrics", [EXPORTER, own], platformDestination={"exporters": platform}, collectors={"daemon": NO_DISK})
     assert config["exporters"]["otlp_http/platform-metrics-x"]["sending_queue"] == {"num_consumers": 1}
     assert "sending_queue" not in config["exporters"]["kafka/platform-metrics-k"]
     assert exporters["otlp_http/tenant-d-metrics-x.0"]["sending_queue"] == {"num_consumers": 1}
@@ -325,9 +326,9 @@ def test_metrics_are_sent_in_order(tmp_path):
 
 
 def test_daemon_queues_are_in_a_temporary_volume(tmp_path):
-    exporters = [EXPORTER, {"name": "k", "type": "kafka"}]
+    exporters = [EXPORTER, {"name": "k", "type": "kafka"}, {"name": "f", "type": "file"}]
     overlay = {
-        "platformExporters": {"metrics": exporters, "logs": exporters},
+        "platformDestination": {"exporters": {"metrics": exporters, "logs": exporters}},
         "collectors": {"logs": {"presets": {"temporaryDiskQueue": {"sizeMiB": 5}}}},
     }
     specs = collectors(helm_template(VALUES, values=overlay, tmp_path=tmp_path))
@@ -335,7 +336,8 @@ def test_daemon_queues_are_in_a_temporary_volume(tmp_path):
     disk = {**DISK, "queue_size": 200 * 2**20}
     assert daemon["config"]["exporters"]["otlp_http/platform-logs-x"]["sending_queue"] == disk
     assert daemon["config"]["exporters"]["otlp_http/platform-metrics-x"]["sending_queue"] == {**disk, "num_consumers": 1}
-    assert "sending_queue" not in daemon["config"]["exporters"]["kafka/platform-logs-k"]
+    assert daemon["config"]["exporters"]["kafka/platform-logs-k"]["sending_queue"] == disk
+    assert "sending_queue" not in daemon["config"]["exporters"]["file/platform-logs-f"]
     # A temporary volume needs no root, unlike a host directory.
     assert daemon["volumes"] == [{"name": "exporter-queue", "emptyDir": {}}]
     assert daemon["volumeMounts"] == [{"name": "exporter-queue", "mountPath": "/var/lib/otelcol/queue"}]
@@ -396,9 +398,24 @@ def test_platform_monitors_always_deny_file_access(tmp_path):
     assert rendered["prometheusCR"]["denyFSAccessThroughSMs"] is True
 
 
+def daemon_config(**config):
+    return {"collectors": {"daemon": {"config": config}}}
+
+
+def pipelines(**signals):
+    return daemon_config(service={"pipelines": {name.replace("_", "/"): p for name, p in signals.items()}})
+
+
 @pytest.mark.parametrize(
     "overlay, message",
     [
+        ({"platformExporters": {"logs": [EXPORTER]}}, "move its content to platformDestination.exporters"),
+        ({**MONITORS, "platformExporters": {"metrics": [EXPORTER]}, "platformDestination": {"exporters": {"metrics": []}}}, "move its content to platformDestination.exporters"),
+        ({"platformDestination": {"processors": {"logs": ["batch"]}}}, "platformDestination.processors.logs: 'batch' is not supported"),
+        ({"platformDestination": {"processors": {"logs": ["transform/typo"]}}}, "'transform/typo' is not defined"),
+        ({"tenantDestinations": [{"name": "a", "processors": {"metrics": ["filter/x"]}, "exporters": {"logs": [EXPORTER]}}]}, "tenantDestinations[0].processors.metrics has no effect"),
+        (pipelines(logs_all={"receivers": ["otlp"], "exporters": ["otlp_http/platform-logs-central"]}), "'logs/all' would export data of all tenants from the receiver 'otlp'"),
+        (pipelines(metrics={"exporters": ["debug", "otlp_http/platform-metrics-central"]}), "'metrics' would export data of all tenants"),
         ({"tenantNamespaceSelector": {"pattern": ""}}, "requires tenantNamespaceSelector.pattern"),
         ({"tenantNamespaceSelector": {"pattern": "id("}}, "missing closing"),
         ({"tenantNamespaceSelector": {"pattern": "(?P<namespace>.+)"}}, "'namespace' is reserved"),
@@ -406,8 +423,8 @@ def test_platform_monitors_always_deny_file_access(tmp_path):
         ({"tenantNamespaceSelector": {"pattern": "(?P<tenant>[a-z]+)-(?P<env>dev)|(?P<app>[a-z]+)-(?<env>prod)"}}, "'env' is used more than once"),
         ({"tenantNamespaceSelector": {"nearMiss": {"pattern": "id("}}}, "missing closing"),
         ({"tenantNamespaceSelector": {"nearMiss": {"pattern": "id.*|"}}}, "must not match an empty name"),
-        ({"tenantNamespaceSelector": {"nearMiss": {"pattern": "id.*", "action": "nope"}}}, "nearMiss/action"),
-        ({"tenantNamespaceSelector": {"nearMiss": {"pattern": "id.*"}}, "platformExporters": {"metrics": [], "logs": []}}, "nearMiss.pattern requires platformExporters"),
+        ({"tenantNamespaceSelector": {"nearMiss": {"pattern": "id.*", "action": "drop"}}}, "nearMiss.action was removed"),
+        ({"tenantNamespaceSelector": {"nearMiss": {"pattern": "id.*"}}, "platformDestination": {"exporters": {"metrics": [], "logs": []}}}, "nearMiss.pattern requires platformDestination.exporters"),
         ({"tenantNamespaceSelector": {"pattern": "", "nearMiss": {"pattern": "id.*"}}}, "nearMiss.pattern requires tenantNamespaceSelector.pattern"),
         ({"collectors": {"daemon": {"presets": {"tenantMetrics": {"trustedReceivers": ["prometheus/nope"]}}}}}, "'prometheus/nope' is not a receiver of the metrics pipeline"),
         ({"tenantHeaders": {"X-Scope-OrgID": "{nope}"}}, "unknown variable {nope}"),
@@ -421,9 +438,9 @@ def test_platform_monitors_always_deny_file_access(tmp_path):
         ({"tenantDestinations": [{"name": "a", "exporters": {"logs": [EXPORTER]}}] * 2}, "duplicate name 'a'"),
         ({"tenantDestinations": [{"name": "a", "exporters": {"logs": []}}]}, "at least one exporter"),
         ({"tenantDestinations": [{"name": "a", "exporters": {"logs": [{**EXPORTER, "config": {"auth": {"authenticator": "x"}}}]}}]}, "config.auth is not supported"),
-        ({"platformExporters": {"logs": [EXPORTER, EXPORTER]}}, "duplicate exporter"),
-        ({**MONITORS, "tenantNamespaceSelector": {"pattern": ""}, "platformExporters": {"metrics": [], "logs": []}, "tenantDestinations": []}, "platformMonitors.enabled requires tenantNamespaceSelector.pattern"),
-        ({**MONITORS, "platformExporters": {"metrics": []}}, "platformMonitors.enabled requires platformExporters.metrics"),
+        ({"platformDestination": {"exporters": {"logs": [EXPORTER, EXPORTER]}}}, "duplicate exporter"),
+        ({**MONITORS, "tenantNamespaceSelector": {"pattern": ""}, "platformDestination": {"exporters": {"metrics": [], "logs": []}}, "tenantDestinations": []}, "platformMonitors.enabled requires tenantNamespaceSelector.pattern"),
+        ({**MONITORS, "platformDestination": {"exporters": {"metrics": []}}}, "platformMonitors.enabled requires platformDestination.exporters.metrics"),
         ({**MONITORS, "collectors": {"daemon": {"presets": {"platformMetrics": {"enabled": False}}}}}, "exactly one collector"),
         ({**MONITORS, "collectors": {"daemon": {"targetAllocator": {"prometheusCR": {"serviceMonitorSelector": {}}}}}}, "cannot be combined with platformMonitors.enabled"),
         ({"platformMonitors": {"label": "no-value"}}, "platformMonitors/label"),
@@ -434,6 +451,20 @@ def test_invalid_values_fail(tmp_path, overlay, message):
     result = helm_template(VALUES, values=overlay, tmp_path=tmp_path)
     assert result.returncode != 0
     assert message in result.stderr
+
+
+def test_own_pipeline_with_its_own_receiver_is_allowed(tmp_path):
+    """E.g. audit logs, which belong to no tenant."""
+    own = {"receivers": ["file_log/audit"], "exporters": ["kafka/audit"]}
+    overlay = pipelines(logs_audit=own)
+    config = collectors(helm_template(VALUES, values=overlay, tmp_path=tmp_path))["t-daemon"]["config"]
+    assert own.items() <= config["service"]["pipelines"]["logs/audit"].items()
+
+
+def test_defaults_of_the_previous_version_are_accepted(tmp_path):
+    """`helm upgrade --reuse-values` passes them on."""
+    old = {"platformExporters": {"metrics": [], "logs": []}, "tenantNamespaceSelector": {"nearMiss": {"action": "warn"}}}
+    assert collectors(helm_template(VALUES, values=old, tmp_path=tmp_path)) == collectors(helm_template(VALUES))
 
 
 CONTROL_PLANE = {"key": "node-role.kubernetes.io/control-plane", "operator": "Exists", "effect": "NoSchedule"}

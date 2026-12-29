@@ -24,7 +24,7 @@ each node
                                                     │
              ┌──────────────────────────────────────┴──────────┐
              ▼ namespace matches the tenant pattern            ▼ all others
-  one request per tenant, with its header            platform exporters
+  one request per tenant, with its header            platform destination
              │
              ▼ first matching destination, else dropped and counted
   tenant exporters (16 queues per destination)
@@ -74,6 +74,15 @@ rewrite every label.
 This protects tenants from each other inside hostel. It does not replace a login at the
 backend: whoever can reach the backend directly can send any header.
 
+### Own processing runs after the tenant is fixed
+
+Every destination can have `processors`. The chart owns all steps up to the split by tenant,
+and these run after it, so they can change the data but not where it goes. Only processors
+that pass each request on at once are allowed, because others lose the tenant. A pipeline
+that would send routed data past the routing stops the installation. One general
+mechanism replaces options for single cases. Details:
+[Change data before it is sent](customize.md).
+
 ### Two collectors per node
 
 Reading log files needs root, and logs come in bursts. The `logs` collector does only that,
@@ -91,11 +100,12 @@ and alerts use them, while the names of the OpenTelemetry receivers are still ch
 
 ### Outages and noisy tenants
 
-Data waits on the node's disk while an OTLP backend is down. Each destination has 16 queues,
-and a tenant always uses the same one, so a tenant that its backend slows down delays only
-the few that share its queue. A fixed number keeps new tenants free of configuration changes;
-one queue per tenant would not. Rate and series limits belong in the backend, because the
-Collector has none per tenant. Details: [Backend outages and overload](overload.md).
+Data waits on the node's disk while an OTLP or Kafka backend is down. The OTLP exporters of
+a destination have 16 queues, and a tenant always uses the same one, so a tenant that its
+backend slows down delays only the few that share its queue. A fixed number keeps new tenants
+free of configuration changes; one queue per tenant would not. Rate and series limits belong
+in the backend, because the Collector has none per tenant. Details:
+[Backend outages and overload](overload.md).
 
 ### Permissions follow from the configuration
 

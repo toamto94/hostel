@@ -11,11 +11,11 @@ For metrics and logs separately:
    `tenantDestinations` that matches.
 2. Tenant data is dropped and counted if no entry matches, or if the matching entry has no
    exporter for the signal. It never goes to the platform backends.
-3. Everything else goes to `platformExporters`: data of the other namespaces, and data
+3. Everything else goes to `platformDestination`: data of the other namespaces, and data
    without a namespace, such as node metrics.
 
 A **misspelled tenant name** does not match, so it counts as a platform namespace. hostel can
-report or drop such data, see [Report misspelled names](operations.md#report-misspelled-names).
+report such names, see [Report misspelled names](operations.md#report-misspelled-names).
 
 ## Whose data it is
 

@@ -6,7 +6,7 @@ https://github.com/open-telemetry/opentelemetry-helm-charts (see NOTICE).
 hostel {{ .Chart.Version }} is installed in the namespace {{ $namespace }}.
 
 Where data goes
-{{- $platform := .Values.platformExporters | default dict }}
+{{- $platform := (.Values.platformDestination | default dict).exporters | default dict }}
 {{- $selector := .Values.tenantNamespaceSelector }}
 {{- if or $selector.pattern $platform.metrics $platform.logs .Values.tenantDestinations }}
 {{- if $selector.pattern }}
@@ -24,7 +24,7 @@ Where data goes
 {{- end }}
 {{- else }}
   Nowhere yet: no destination is configured, so the collectors only count what they
-  collect. Set tenantNamespaceSelector, tenantDestinations and the platform exporters:
+  collect. Set tenantNamespaceSelector, tenantDestinations and platformDestination:
   https://github.com/toamto94/hostel/blob/main/charts/hostel/README.md#quick-start
 {{- end }}
 

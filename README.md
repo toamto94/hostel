@@ -26,6 +26,7 @@ hostel is in early development (0.x) and not yet proven in production.
 | [Install and operate](docs/operations.md) | installing, upgrading, adding tenants, finding missing data |
 | [Routing](docs/routing.md) | which tenant data belongs to, and when it is dropped |
 | [Scrape more metrics](docs/metrics.md) | ServiceMonitors and your own scrape jobs |
+| [Change data before it is sent](docs/customize.md) | filters, metric lists, your own log schema |
 | [Backend outages and overload](docs/overload.md) | queues, limits, noisy tenants |
 | [Permissions](docs/permissions.md) | what the collectors may read |
 | [Design](docs/design.md) | why it is built this way |
