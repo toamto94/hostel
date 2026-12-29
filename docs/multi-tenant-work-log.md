@@ -23,12 +23,7 @@ history); metrics and pushed data still share the memory of the daemon. The char
 model: a controller as dynamic source of `tenantDestinations`.
 
 **Gaps found by the controller-design comparison (see session history):**
-header values cannot change case (e.g. backends expecting an uppercase tenant
-code). Tenant-written monitors are not supported (low priority, Tom 2026-12-29).
-
-**Known gaps to decide:** namespaces that do not fully
-match the selector go to the platform backend (a separate guard selector was
-offered, not decided).
+Tenant-written monitors are not supported (low priority, Tom 2026-12-29).
 
 Agent instructions and working agreements: `AGENTS.md` (repository root).
 Read this document first when resuming. Update the status, decisions, unresolved
@@ -225,7 +220,7 @@ component support still need to be verified.
 
 | Decision | What must be established |
 | --- | --- |
-| Namespace selector | Applied to platform and tenant metrics and logs. Duplicate group names fail the render. Decide: optional guard selector for near-miss names |
+| Namespace selector | Applied to platform and tenant metrics and logs. Duplicate group names fail the render. Near-miss names: `tenantNamespaceSelector.nearMiss` (warn or drop) |
 | Tenant identity | Namespace ownership model; authoritative mapping; protected metadata; handling of spoofed identity in application telemetry |
 | Destinations | Decided for metrics and logs: tenant headers, endpoints per `tenantDestinations` with per-signal exporters. Platform path not routable by dimensions yet |
 | Unknown identity | Policy for absent, invalid, deleted, or unmapped tenant metadata; no accidental fallback into another tenant |
@@ -830,8 +825,9 @@ Mapping to this chart (by configuration, none tested in a cluster):
 - Resources, security contexts, `memory_limiter`, cluster label: per
   collector config / `resourceAttributes`.
 
-Gaps: (1) no case conversion in header templates (OTTL `ToUpperCase` exists;
-e.g. `{tenant|upper}`); (2) schema rejects `denyFSAccessThroughSMs`
+Gaps: (1) no case conversion in header templates (closed 2026-12-29:
+`{tenant|upper}` and `{tenant|lower}`; `match` still compares the original value; an
+unknown modifier fails the render); (2) schema rejects `denyFSAccessThroughSMs`
 (verified by render; the bundled CRD has the field); (3) namespaces matching
 the tenant code without an environment need an optional `env` group in the
 selector or they go to the platform backend (to verify); (4) target
@@ -1242,6 +1238,21 @@ Assessment (asked by Tom: which approach is better):
   (`x509: certificate signed by unknown authority`). Not tested: managed clusters,
   OpenShift, Kubernetes before 1.33, `k8s_observer`.
 
+### 2026-12-29 - Report names that nearly match the tenant pattern
+
+- New `tenantNamespaceSelector.nearMiss`: a looser regex (`pattern`) and `action`
+  `warn` (default) or `drop`. Off without a pattern; the config is then unchanged.
+- The `count` connector reads the platform pipeline after the tenants are removed, so
+  the regex may match tenants, too. It counts items per namespace, and `debug/near-miss`
+  logs only names and numbers. The counts are not sent to a backend: they are delta sums,
+  which Prometheus-compatible backends reject by default.
+- `drop` splits the pipeline with a `forward` connector, so that `filter/near-miss-*`
+  drops and counts the data after `count` has seen it.
+- Two traits of `count` 0.167.0 (source): it also counts all metrics unless `metrics`
+  has an entry of its own, and it sends an empty request when nothing matched.
+- Validated: render tests and routing tests with the real 0.167.0 Collector. Not run in
+  a cluster.
+
 ### 2026-12-29 - Release workflow
 
 - `.github/workflows/release.yaml` packages the chart, pushes it to
@@ -1262,3 +1273,19 @@ Assessment (asked by Tom: which approach is better):
 - Released 0.1.0 from `aa257e3` with Tom's approval: both jobs passed, tag and GitHub
   release exist, and ghcr.io serves the chart's manifest without a login. Not tested: a
   complete download and install from ghcr.io (its download host was blocked here).
+
+### 2026-12-29 - No collector node on pushes without a known pod
+
+- Pushed metrics and logs from host-network pods or from outside the cluster got the
+  node of the collector that received them.
+- The sender's node cannot be derived. The service leads host-network pods to the
+  collector on their own node, but not if they use a pod address or the headless
+  service, and address translation can make an outside sender look like a node.
+- So without a known pod, `transform/pushed-node-*` removes the `host.*` and
+  `k8s.node.*` attributes that `resource_detection` added and keeps those the sender
+  set. `k8s.node.name` is now accepted from such senders, unverified like their
+  namespace. Known pods still cannot choose their node.
+- Consequence: host-network pods on the collector's node lose a node name that was
+  usually right, unless they set it.
+- Not changed: their client address as `k8s.pod.ip`, and traces.
+- Validated: routing tests with the real 0.167.0 Collector, which fail on the old chart.
