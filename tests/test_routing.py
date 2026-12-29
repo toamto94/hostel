@@ -53,7 +53,8 @@ def items(body):
     for resource in body.get("resourceLogs", []):
         for scope in resource["scopeLogs"]:
             for record in scope["logRecords"]:
-                yield record["body"]["stringValue"], {a["key"] for a in record.get("attributes", [])}
+                values = {a["key"]: a["value"].get("stringValue") for a in record.get("attributes", [])}
+                yield values.get("event.name") or record["body"]["stringValue"], set(values)
     for resource in body.get("resourceMetrics", []):
         for scope in resource["scopeMetrics"]:
             for metric in scope["metrics"]:
@@ -761,6 +762,38 @@ def test_kubernetes_events_get_no_pod_or_node(start_daemon, backend):
     check_delivery(daemon, backend, {"event": PLATFORM})
     # The pod address comes from the push, which real events do not have.
     assert identity(backend, "event") == {"k8s.namespace.name": "kube-system", "k8s.cluster.name": "test", "k8s.pod.ip": UNKNOWN}
+
+
+def test_only_recent_kubernetes_events_are_repeated(start_daemon, backend):
+    """After a takeover, the receiver sends all events that still exist as ADDED (see docs/design.md)."""
+    def otlp(value):
+        if isinstance(value, dict):
+            return {"kvlistValue": {"values": [{"key": k, "value": otlp(v)} for k, v in value.items()]}}
+        return {"stringValue": value} if value is not None else {}
+
+    def event(name, kind="ADDED", created="old", **fields):
+        body = {"type": kind, "object": {"metadata": {"name": name, "creationTimestamp": times[created]}, **fields}}
+        return {"attributes": attributes({"k8s.resource.name": "events", "event.name": name}), "body": otlp(body)}
+
+    clock = time.time()
+    times = {name: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock - age)) for name, age in (("old", 60), ("recent", 10))}
+    micro = {name: value.replace("Z", ".123456Z") for name, value in times.items()}
+    records = [
+        event("new", created="recent", deprecatedLastTimestamp=None),
+        event("changed", "MODIFIED"),
+        event("repeated", deprecatedLastTimestamp=times["recent"]),
+        event("series", series={"lastObservedTime": micro["recent"]}),
+        event("old", deprecatedLastTimestamp=times["old"]),
+        event("old-series", deprecatedLastTimestamp=None, series={"lastObservedTime": micro["old"]}),
+    ]
+    daemon = start_daemon([])
+    scope = {"name": "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/k8sobjectsreceiver"}
+    post(daemon.port, "logs", {"resourceLogs": [{
+        "resource": {"attributes": attributes({"k8s.namespace.name": "kube-system"})},
+        "scopeLogs": [{"scope": scope, "logRecords": records}],
+    }]}, UNKNOWN)
+    check_delivery(daemon, backend, {name: PLATFORM for name in ("new", "changed", "repeated", "series")})
+    assert "failed" not in daemon.log.read_text()
 
 
 NEAR_MISS = "id001-shop-dve-dc1"
