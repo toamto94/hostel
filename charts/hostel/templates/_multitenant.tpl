@@ -118,8 +118,8 @@ namespace it extracts. So these processors run before all others:
 3. `transform/pushed-namespace-*` accepts a claimed namespace if there is no known
    pod (host network, outside the cluster) and it is not a tenant namespace.
 4. `filter/<path>-unattributed-*` drops and counts what still has no namespace, such
-   as the first pushes of a new pod. It must run before `resource_detection`, which
-   adds the collector's own namespace.
+   as the first pushes of a new pod. It runs before `resource_detection`, which adds
+   the collector's own namespace if the values override its `env` settings.
 Not needed if all receivers only collect. Returns the new processor list. Args:
 collector, receivers, processors, signal, path, tenantNamespaceRegex.
 */}}
@@ -190,6 +190,43 @@ collector, receivers, processors, signal, path, tenantNamespaceRegex.
 {{- end }}
 
 {{/*
+Settings for the `env` detector of `resource_detection`. OTEL_RESOURCE_ATTRIBUTES holds
+the collector's own pod, which must not be added to data of other pods or of no pod.
+*/}}
+{{- define "opentelemetry-kube-stack.collector.ownPodFilter" -}}
+env:
+  attributes:
+    excluded: [k8s.namespace.name, k8s.pod.ip, k8s.pod.name]
+{{- end }}
+
+{{/*
+Adds `transform/objects-node` after `resource_detection` in every logs pipeline with a
+`k8s_objects` receiver. One collector reads the events and objects of the whole cluster,
+so its own node, which `resource_detection` adds, says nothing about them.
+Args: config (modified).
+*/}}
+{{- define "opentelemetry-kube-stack.collector.removeNodeFromObjects" -}}
+{{- $name := "transform/objects-node" }}
+{{- range $key, $pipeline := (dig "service" "pipelines" dict .config) }}
+{{- if and $pipeline (regexMatch "^logs(/|$)" $key) (regexMatch "(^| )k8s_?objects(/| |$)" (join " " $pipeline.receivers)) }}
+{{- $processors := list }}
+{{- range $processor := $pipeline.processors }}
+{{- $processors = append $processors $processor }}
+{{- if regexMatch "^resource_?detection(/|$)" $processor }}
+{{- $processors = append $processors $name }}
+{{- $_ := set $.config.processors $name (dict "error_mode" "ignore" "log_statements" (list (dict
+  "context" "scope"
+  "conditions" (list "scope.name == \"github.com/open-telemetry/opentelemetry-collector-contrib/receiver/k8sobjectsreceiver\"")
+  "statements" (list "delete_matching_keys(resource.attributes, \"^(?:host|k8s\\\\.node)\\\\.\")")
+))) }}
+{{- end }}
+{{- end }}
+{{- $_ := set $pipeline "processors" ($processors | uniq) }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/*
 Applies the platform and tenant paths for metrics and logs, as enabled by the
 collector presets `platformMetrics`, `tenantMetrics`, `platformLogs` and
 `tenantLogs`. Then, for every collector:
@@ -251,6 +288,7 @@ Args: collector, values (root values).
 {{- end }}
 {{- end }}
 {{- end }}
+{{- include "opentelemetry-kube-stack.collector.removeNodeFromObjects" (dict "config" $collector.config) }}
 {{- range $pipeline := $pipelines }}
 {{- if $pipeline }}
 {{- $limiters := list }}

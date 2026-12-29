@@ -10,6 +10,8 @@ import json
 import os
 import subprocess
 import time
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -93,6 +95,43 @@ def test_new_tenant_is_routed_without_leak_or_restart(verify, new_tenant):
     for name, backend, label, query, _ in checks:
         assert verify.namespaces(backend, "dev", ORG, label, query) == {NEW}, name
     assert collector_pods() == before, "collectors were restarted or replaced"
+
+
+def loki_resources(verify, env, org, query):
+    """Pod and node attributes of the matching log lines of the last five minutes, without duplicates."""
+    keys = ("k8s_pod_name", "k8s_pod_ip", "k8s_node_name", "k8s_node_ip", "k8s_node_uid", "host_name")
+    parameters = {"query": query, "limit": 1000, "start": (time.time_ns() - 300 * 10**9)}
+    request = urllib.request.Request(f"{verify.ENDPOINTS['loki', env]}/api/v1/query_range?{urllib.parse.urlencode(parameters)}", headers={"X-Scope-OrgID": org})
+    with verify.opener.open(request, timeout=20) as response:
+        streams = json.load(response)["data"]["result"]
+    return {tuple(s["stream"].get(k) for k in keys) for s in streams}
+
+
+def test_data_names_its_own_pod(verify, new_tenant):
+    """Logs and metrics carry the address of their own pod, and events no pod or node."""
+    expected = {(p["metadata"]["name"], p["status"]["podIP"], p["spec"]["nodeName"]) for p in pods("-n", NEW, "-l", "app=probe")}
+    # The first lines of a new pod can arrive before its address is known.
+    early = {(name, None, node) for name, _, node in expected}
+    names = "|".join(name for name, _, _ in expected)  # leaves out the pods of a previous run
+    stream = f'{{k8s_namespace_name="{NEW}"}}'
+
+    def wait_for(read, wanted):
+        deadline = time.monotonic() + 90
+        while not wanted <= (found := read()):
+            assert time.monotonic() < deadline, f"missing: {wanted - found}"
+            time.sleep(5)
+        return found
+
+    for source in ("stdout", "otlp"):
+        query = f'{stream} | k8s_pod_name=~"{names}" |= "source={source}"'
+        found = wait_for(lambda: {row[:3] for row in loki_resources(verify, "dev", ORG, query)}, expected)
+        assert found <= expected | early, source
+    events = f'{stream} | k8s_resource_name="events"'
+    nothing = {(None,) * 6}
+    assert wait_for(lambda: loki_resources(verify, "dev", ORG, events), nothing) == nothing
+    query = f'count by (k8s_pod_ip) (last_over_time(target_info{{k8s_pod_name=~"{names}"}}[$window]))'
+    addresses = {ip for _, ip, _ in expected}
+    assert wait_for(lambda: verify.namespaces("mimir", "dev", ORG, "k8s_pod_ip", query), addresses) == addresses
 
 
 HOSTILE, VICTIM = "id002-blog-dev", "id001-shop-dev"

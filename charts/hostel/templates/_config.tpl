@@ -290,6 +290,7 @@ processors:
         - k8s.namespace.name
         - k8s.pod.name
         - k8s.pod.uid
+        - k8s.pod.ip
         - k8s.node.name
         - k8s.pod.start_time
         - k8s.deployment.name
@@ -732,6 +733,7 @@ receivers:
 
 {{- if (dig "presets" "resourceDetection" "env" "enabled" false .collector) }}
 {{- $detectors = append $detectors "env" | uniq }}
+{{- $resourceDetectionProcessor = mustMergeOverwrite (include "opentelemetry-kube-stack.collector.ownPodFilter" . | fromYaml) $resourceDetectionProcessor }}
 {{- end }}
 
 {{- if (dig "presets" "resourceDetection" "aks" "enabled" false .collector) }}

@@ -22,8 +22,12 @@ import pytest
 import yaml
 
 SERVICE_ACCOUNT = "/var/run/secrets/kubernetes.io/serviceaccount"
-# As in a pod: the collector's own namespace, which `resource_detection` adds to data without one.
-ENV = {"OTEL_RESOURCE_ATTRIBUTES": "k8s.namespace.name=hostel", "OTEL_K8S_NODE_NAME": "node", "OTEL_K8S_NODE_IP": "127.0.0.1", "K8S_NODE_NAME": "node", "PATH": "/usr/bin:/bin"}
+# As in a pod: the collector's own identity, which `resource_detection` reads.
+OWN = {
+    "k8s.pod.name": "collector", "k8s.namespace.name": "hostel", "k8s.pod.ip": "127.0.9.9",
+    "k8s.node.name": "node", "host.name": "node", "k8s.node.ip": "127.0.0.1", "k8s.cluster.name": "test",
+}
+ENV = {"OTEL_RESOURCE_ATTRIBUTES": ",".join(f"{k}={v}" for k, v in OWN.items()), "OTEL_K8S_NODE_NAME": "node", "OTEL_K8S_NODE_IP": "127.0.0.1", "K8S_NODE_NAME": "node", "PATH": "/usr/bin:/bin"}
 
 DEV, PROD = "id001-shop-dev-dc1", "id002-shop-prod-dc1"
 
@@ -59,8 +63,11 @@ def items(body):
 
 @pytest.fixture
 def backend():
-    """HTTP server recording (marker, (destination, X-Scope-OrgID, X-Env-Dc), attribute keys)."""
-    received = []
+    """HTTP server recording (marker, (destination, X-Scope-OrgID, X-Env-Dc), attribute keys).
+
+    `resources` maps each marker to its resource attributes.
+    """
+    received, resources = [], {}
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -68,7 +75,12 @@ def backend():
             if self.headers.get("Content-Encoding") == "gzip":
                 raw = gzip.decompress(raw)
             route = (self.path.split("/")[1], self.headers.get("X-Scope-OrgID"), self.headers.get("X-Env-Dc"))
-            received.extend((name, route, keys) for name, keys in items(json.loads(raw)))
+            body = json.loads(raw)
+            for signal in ("resourceLogs", "resourceMetrics"):
+                for resource in body.get(signal, []):
+                    found = {a["key"]: a["value"].get("stringValue") for a in resource["resource"].get("attributes", [])}
+                    resources.update({name: found for name, _ in items({signal: [resource]})})
+            received.extend((name, route, keys) for name, keys in items(body))
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", "2")
@@ -80,7 +92,7 @@ def backend():
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    server.received = received
+    server.received, server.resources = received, resources
     yield server
     server.shutdown()
     server.server_close()
@@ -502,3 +514,59 @@ def test_container_logs_reach_only_their_tenant(rendered, otelcol, backend, tmp_
         (directory / "0.log").write_text(f"2026-01-01T00:00:00.000000000Z stdout F {namespace}\n")
     collector = Collector(otelcol, config, tmp_path)
     check_delivery(collector, backend, LOG_CASES)
+
+
+def identity(backend, marker):
+    """The attributes of an item that say which pod and node it belongs to."""
+    keys = {"k8s.namespace.name", "k8s.pod.name", "k8s.pod.ip", "k8s.node.name", "k8s.node.ip", "host.name", "k8s.cluster.name"}
+    return {k: v for k, v in backend.resources[marker].items() if k in keys}
+
+
+NODE = {k: OWN[k] for k in ("k8s.node.name", "k8s.node.ip", "host.name", "k8s.cluster.name")}
+
+
+@pytest.mark.parametrize("signal", ["metrics", "logs"])
+def test_pushed_data_never_gets_the_collectors_pod(start_daemon, backend, signal):
+    daemon = start_daemon([pod(DEV, "127.0.1.1")])
+    push(daemon, signal, "known", "127.0.1.1")
+    push(daemon, signal, "unknown", UNKNOWN, {"k8s.namespace.name": "kube-system"})
+    check_delivery(daemon, backend, {"known": tenant("dev-dc1", "id001", "dev/dc1"), "unknown": PLATFORM})
+    assert identity(backend, "known") == {**NODE, "k8s.namespace.name": DEV, "k8s.pod.name": "app", "k8s.pod.ip": "127.0.1.1"}
+    # Without a known pod, `k8s_attributes` takes the address of the sender.
+    assert identity(backend, "unknown") == {**NODE, "k8s.namespace.name": "kube-system", "k8s.pod.ip": UNKNOWN}
+
+
+def test_container_logs_carry_their_own_pod(rendered, otelcol, backend, kubernetes, tmp_path):
+    """One pod the collector knows, and one that is already gone from the API."""
+    pods, ip = tmp_path / "pods", "127.0.1.1"
+    uid, other = "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"
+    known = pod(DEV, ip)
+    known["metadata"]["uid"] = uid  # the path of a log file must hold a real one
+    kubernetes.pods = [known]
+    config = runnable_config(rendered["t-logs"]["config"], tmp_path, backend.server_port, keep=["k8s_attributes"])
+    receiver = config["receivers"]["file_log"]
+    receiver["include"] = [p.replace("/var/log/pods", str(pods)) for p in receiver["include"]]
+    receiver["start_at"] = "beginning"
+    config["processors"]["k8s_attributes"].update(wait_for_metadata=True)
+    for name, uid in (("app", uid), ("gone", other)):
+        directory = pods / f"{DEV}_{name}_{uid}" / "app"
+        directory.mkdir(parents=True)
+        (directory / "0.log").write_text(f"2026-01-01T00:00:00.000000000Z stdout F {name}\n")
+    collector = Collector(otelcol, config, tmp_path, {"KUBECONFIG": str(kubernetes.kubeconfig)})
+    route = tenant("dev-dc1", "id001", "dev/dc1")
+    check_delivery(collector, backend, {"app": route, "gone": route})
+    assert identity(backend, "app") == {**NODE, "k8s.namespace.name": DEV, "k8s.pod.name": "app", "k8s.pod.ip": ip}
+    assert identity(backend, "gone") == {**NODE, "k8s.namespace.name": DEV, "k8s.pod.name": "gone"}
+
+
+def test_kubernetes_events_get_no_pod_or_node(start_daemon, backend):
+    """Pushes a log record with the scope of `k8s_objects`, which needs a real Kubernetes API."""
+    daemon = start_daemon([])
+    scope = {"name": "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/k8sobjectsreceiver"}
+    post(daemon.port, "logs", {"resourceLogs": [{
+        "resource": {"attributes": attributes({"k8s.namespace.name": "kube-system"})},
+        "scopeLogs": [{"scope": scope, "logRecords": [{"body": {"stringValue": "event"}}]}],
+    }]}, UNKNOWN)
+    check_delivery(daemon, backend, {"event": PLATFORM})
+    # The pod address comes from the push, which real events do not have.
+    assert identity(backend, "event") == {"k8s.namespace.name": "kube-system", "k8s.cluster.name": "test", "k8s.pod.ip": UNKNOWN}
