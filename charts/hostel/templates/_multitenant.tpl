@@ -36,6 +36,28 @@ Prefixes are quoted and anchored at the start; regexes must match the whole name
 {{- end }}
 
 {{/*
+Returns an RE2 regex matching names that look like a tenant namespace
+(`tenantNamespaceSelector.nearMiss.pattern`), or "" when it is not set. It may match
+tenant namespaces, too: `applyNearMiss` only sees what is left after they are removed.
+*/}}
+{{- define "opentelemetry-kube-stack.nearMissRegex" -}}
+{{- $pattern := dig "nearMiss" "pattern" "" (.tenantNamespaceSelector | default dict) | default "" }}
+{{- if $pattern }}
+{{- if contains "{{" $pattern }}
+{{- fail "tenantNamespaceSelector.nearMiss.pattern must not contain '{{'" }}
+{{- end }}
+{{- $regex := printf "^(?:%s)$" $pattern }}
+{{- if mustRegexMatch $regex "" }}
+{{- fail "tenantNamespaceSelector.nearMiss.pattern must not match an empty name, because data of nodes has no namespace" }}
+{{- end }}
+{{- if not (include "opentelemetry-kube-stack.tenantNamespaceRegex" .) }}
+{{- fail "tenantNamespaceSelector.nearMiss.pattern requires tenantNamespaceSelector.pattern" }}
+{{- end }}
+{{- $regex }}
+{{- end }}
+{{- end }}
+
+{{/*
 Escapes a regex for use inside a double-quoted OTTL string literal.
 */}}
 {{- define "opentelemetry-kube-stack.ottlString" -}}
@@ -314,6 +336,8 @@ Args: collector, values (root values).
 {{- $values := .values }}
 {{- $signals := list "metrics" "logs" }}
 {{- $regex := include "opentelemetry-kube-stack.tenantNamespaceRegex" $values }}
+{{- $nearMissRegex := include "opentelemetry-kube-stack.nearMissRegex" $values }}
+{{- $nearMissAction := dig "nearMiss" "action" "" ($values.tenantNamespaceSelector | default dict) | default "warn" }}
 {{- $platformExporters := $values.platformExporters | default dict }}
 {{- if not (kindIs "map" $platformExporters) }}
 {{- fail "platformExporters must map signals to exporter lists, e.g. {metrics: [...], logs: [...]}" }}
@@ -322,6 +346,9 @@ Args: collector, values (root values).
 {{- if not (has $key $signals) }}
 {{- fail (printf "platformExporters: unknown signal '%s'; use metrics or logs" $key) }}
 {{- end }}
+{{- end }}
+{{- if and $nearMissRegex (not $platformExporters.metrics) (not $platformExporters.logs) }}
+{{- fail "tenantNamespaceSelector.nearMiss.pattern requires platformExporters; without them only data of tenant namespaces is exported" }}
 {{- end }}
 {{- range $i, $destination := ($values.tenantDestinations | default list) }}
 {{- if not (kindIs "map" $destination.exporters) }}
@@ -341,7 +368,7 @@ Args: collector, values (root values).
 {{- range $signal := $signals }}
 {{- $exporters := get $platformExporters $signal | default list }}
 {{- if and (dig "presets" (printf "platform%s" (title $signal)) "enabled" false $collector) $exporters }}
-{{- $_ := set $collector "config" (include "opentelemetry-kube-stack.collector.applyPlatformConfig" (dict "collector" $collector "signal" $signal "exporters" $exporters "tenantNamespaceRegex" $regex) | fromYaml) }}
+{{- $_ := set $collector "config" (include "opentelemetry-kube-stack.collector.applyPlatformConfig" (dict "collector" $collector "signal" $signal "exporters" $exporters "tenantNamespaceRegex" $regex "nearMissRegex" $nearMissRegex "nearMissAction" $nearMissAction) | fromYaml) }}
 {{- end }}
 {{- $hasDestinations := false }}
 {{- range $destination := ($values.tenantDestinations | default list) }}
@@ -438,7 +465,64 @@ processors, drops data from tenant namespaces and unattributed pushed data, and 
 {{- $processors := include "opentelemetry-kube-stack.insertBeforeBatch" (dict "processors" ($base.processors | default list) "insert" (list $filter)) | fromYamlArray }}
 {{- $processors = include "opentelemetry-kube-stack.collector.addPushedIdentity" (dict "collector" .collector "receivers" $base.receivers "processors" $processors "signal" $signal "path" "platform" "tenantNamespaceRegex" .tenantNamespaceRegex) | fromYamlArray }}
 {{- $_ := set $config.service.pipelines (printf "%s/platform" $signal) (dict "receivers" (deepCopy $base.receivers) "processors" $processors "exporters" $exporterNames) }}
+{{- if .nearMissRegex }}
+{{- include "opentelemetry-kube-stack.collector.applyNearMiss" (dict "config" $config "signal" $signal "regex" .nearMissRegex "action" .nearMissAction) }}
+{{- end }}
 {{- $config | toYaml }}
+{{- end }}
+
+{{/*
+Reports data in the `<signal>/platform` pipeline whose namespace only looks like a
+tenant namespace. `filter/platform-<signal>` has already removed the tenants there.
+- `count/near-miss` counts the items per namespace, and `metrics/near-miss` writes the
+  counts to the collector's log. Only names and numbers get there, no tenant data.
+- With the action `drop`, `<signal>/platform` no longer exports itself. It passes the
+  data on to `<signal>/platform-export`, where `filter/near-miss-<signal>` drops and
+  counts it after `count/near-miss` has seen it.
+Args: config (modified), signal, regex, action.
+*/}}
+{{- define "opentelemetry-kube-stack.collector.applyNearMiss" -}}
+{{- $config := .config }}
+{{- $signal := .signal }}
+{{- $s := include "opentelemetry-kube-stack.multiTenantSignal" $signal | fromYaml }}
+{{- $regex := include "opentelemetry-kube-stack.ottlString" .regex }}
+{{- $resourceCondition := printf "IsMatch(resource.attributes[\"k8s.namespace.name\"], \"%s\")" $regex }}
+{{- $condition := $resourceCondition }}
+{{- $metric := dict "description" "Items from namespaces that look like a tenant namespace" }}
+{{- if eq $signal "metrics" }}
+{{- $condition = printf "%s or IsMatch(datapoint.attributes[\"namespace\"], \"%s\")" $condition $regex }}
+{{- /* Without a default, data points without the label would not be counted. */}}
+{{- $_ := set $metric "attributes" (list (dict "key" "namespace" "default_value" "")) }}
+{{- end }}
+{{- $_ := set $metric "conditions" (list $condition) }}
+{{- $connector := "count/near-miss" }}
+{{- /* The connector counts all metrics unless `metrics` has an entry, hence one that never holds. */}}
+{{- $countKey := eq $signal "metrics" | ternary "datapoints" "logs" }}
+{{- $_ := set $config "connectors" (mustMergeOverwrite ($config.connectors | default dict) (dict $connector (dict
+  $countKey (dict (printf "hostel.near_miss.%s" $countKey) $metric)
+  "metrics" (dict "hostel.near_miss.metrics" (dict "conditions" (list "false")))
+))) }}
+{{- /* The resource holds the namespace of the source, the label that of the object. */}}
+{{- /* The filter also stops the empty requests that the connector sends without a near miss. */}}
+{{- $_ := set $config "processors" (mustMergeOverwrite ($config.processors | default dict) (dict "filter/near-miss" (dict "error_mode" "ignore" "metric_conditions" (list (dict "conditions" (list "datapoint.attributes[\"namespace\"] == nil")))) "transform/near-miss" (dict "error_mode" "ignore" "metric_statements" (list (dict "context" "datapoint" "statements" (list
+  (printf "set(datapoint.attributes[\"namespace\"], resource.attributes[\"k8s.namespace.name\"]) where %s" $resourceCondition)
+)) (dict "context" "resource" "statements" (list "delete_matching_keys(resource.attributes, \".*\")")))))) }}
+{{- $_ := set $config "exporters" (mustMergeOverwrite ($config.exporters | default dict) (dict "debug/near-miss" (dict "verbosity" "normal" "sampling_initial" 1 "sampling_thereafter" 100))) }}
+{{- $pipelines := $config.service.pipelines }}
+{{- $_ := set $pipelines "metrics/near-miss" (dict "receivers" (list $connector) "processors" (list "transform/near-miss" "filter/near-miss") "exporters" (list "debug/near-miss")) }}
+{{- $platform := get $pipelines (printf "%s/platform" $signal) }}
+{{- if eq .action "drop" }}
+{{- $forward := printf "forward/platform-%s" $signal }}
+{{- $filter := printf "filter/near-miss-%s" $signal }}
+{{- $_ := set $config.connectors $forward dict }}
+{{- $_ := set $config.processors $filter (dict "error_mode" "ignore" $s.conditions (list (dict "conditions" (list $condition)))) }}
+{{- $_ := set $pipelines (printf "%s/platform-export" $signal) (dict "receivers" (list $forward) "processors" (list $filter) "exporters" $platform.exporters) }}
+{{- $_ := set $platform "exporters" (list $forward $connector) }}
+{{- else if eq .action "warn" }}
+{{- $_ := set $platform "exporters" (append $platform.exporters $connector) }}
+{{- else }}
+{{- fail (printf "tenantNamespaceSelector.nearMiss.action must be 'warn' or 'drop', got '%s'" .action) }}
+{{- end }}
 {{- end }}
 
 {{/*

@@ -26,10 +26,6 @@ model: a controller as dynamic source of `tenantDestinations`.
 header values cannot change case (e.g. backends expecting an uppercase tenant
 code). Tenant-written monitors are not supported (low priority, Tom 2026-12-29).
 
-**Known gaps to decide:** namespaces that do not fully
-match the selector go to the platform backend (a separate guard selector was
-offered, not decided).
-
 Agent instructions and working agreements: `AGENTS.md` (repository root).
 Read this document first when resuming. Update the status, decisions, unresolved
 questions, and next action at each meaningful milestone and before a break.
@@ -225,7 +221,7 @@ component support still need to be verified.
 
 | Decision | What must be established |
 | --- | --- |
-| Namespace selector | Applied to platform and tenant metrics and logs. Duplicate group names fail the render. Decide: optional guard selector for near-miss names |
+| Namespace selector | Applied to platform and tenant metrics and logs. Duplicate group names fail the render. Near-miss names: `tenantNamespaceSelector.nearMiss` (warn or drop) |
 | Tenant identity | Namespace ownership model; authoritative mapping; protected metadata; handling of spoofed identity in application telemetry |
 | Destinations | Decided for metrics and logs: tenant headers, endpoints per `tenantDestinations` with per-signal exporters. Platform path not routable by dimensions yet |
 | Unknown identity | Policy for absent, invalid, deleted, or unmapped tenant metadata; no accidental fallback into another tenant |
@@ -1241,6 +1237,21 @@ Assessment (asked by Tom: which approach is better):
   `serverTLSBootstrap` and approved certificates (all targets up), and with a wrong CA
   (`x509: certificate signed by unknown authority`). Not tested: managed clusters,
   OpenShift, Kubernetes before 1.33, `k8s_observer`.
+
+### 2026-12-29 - Report names that nearly match the tenant pattern
+
+- New `tenantNamespaceSelector.nearMiss`: a looser regex (`pattern`) and `action`
+  `warn` (default) or `drop`. Off without a pattern; the config is then unchanged.
+- The `count` connector reads the platform pipeline after the tenants are removed, so
+  the regex may match tenants, too. It counts items per namespace, and `debug/near-miss`
+  logs only names and numbers. The counts are not sent to a backend: they are delta sums,
+  which Prometheus-compatible backends reject by default.
+- `drop` splits the pipeline with a `forward` connector, so that `filter/near-miss-*`
+  drops and counts the data after `count` has seen it.
+- Two traits of `count` 0.167.0 (source): it also counts all metrics unless `metrics`
+  has an entry of its own, and it sends an empty request when nothing matched.
+- Validated: render tests and routing tests with the real 0.167.0 Collector. Not run in
+  a cluster.
 
 ### 2026-12-29 - Release workflow
 

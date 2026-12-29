@@ -23,13 +23,20 @@ clusterName: "unknown_k8s_cluster"
 # A regex must match the whole namespace name. Named groups become variables for
 # `tenantHeaders` and `tenantDestinations`, together with `{namespace}` and `{tenant}`
 # (the group `tenant`, otherwise the namespace name). Use each group name only once.
+# `nearMiss.pattern` is an optional, looser regex for names that look like a tenant
+# namespace. Data of namespaces that match it but not `pattern` is reported in the
+# collector's log and goes to `platformExporters` (`action: warn`) or is dropped (`drop`).
 tenantNamespaceSelector:
   matchType: prefix
   pattern: ""
+  nearMiss:
+    pattern: ""
+    action: warn
 # Example: idxxx-NAME-ENVIRONMENT-DATACENTER (e.g. id001-myns-dev-dc1, id999-yourns-prod-dc2)
 # gives {tenant}=id001, {env}=dev, {dc}=dc1; see `tenantDestinations` for the routing.
 #   matchType: regex
 #   pattern: "(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod)-(?P<dc>dc1|dc2)"
+#   nearMiss: {pattern: "id-?[0-9].*"}  # e.g. id001-myns-dve-dc1 or id01-myns-dev-dc1
 
 # -- Static exporters per signal for data outside tenant namespaces, used by collectors
 # with `presets.platformMetrics` / `presets.platformLogs`. Each entry becomes exporter

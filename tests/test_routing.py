@@ -21,6 +21,8 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 import yaml
 
+from conftest import VALUES, collectors, helm_template
+
 SERVICE_ACCOUNT = "/var/run/secrets/kubernetes.io/serviceaccount"
 # As in a pod: the collector's own identity, which `resource_detection` reads.
 OWN = {
@@ -298,9 +300,9 @@ def start_daemon(rendered, otelcol, backend, kubernetes, tmp_path):
         pytest.skip("only Linux can connect from any loopback address")
     started = []
 
-    def start(pods):
+    def start(pods, specs=rendered):
         kubernetes.pods = pods
-        config = runnable_config(rendered["t-daemon"]["config"], tmp_path, backend.server_port, keep=["k8s_attributes"])
+        config = runnable_config(specs["t-daemon"]["config"], tmp_path, backend.server_port, keep=["k8s_attributes"])
         port, telemetry = free_port(), free_port()
         config["receivers"]["otlp"]["protocols"] = {"http": {"endpoint": f"127.0.0.1:{port}"}}
         config["service"]["telemetry"] = {"metrics": {"readers": [
@@ -438,9 +440,8 @@ def test_scraped_pod_cannot_claim_another_namespace(rendered, otelcol, backend, 
         target.server_close()
 
 
-def test_scraped_metrics_are_split_by_namespace_label(rendered, otelcol, backend, tmp_path):
-    """One target with series of several namespaces, like kube-state-metrics, and one of none."""
-    cases = {DEV: tenant("dev-dc1", "id001", "dev/dc1"), PROD: tenant("prod-dc1", "id002", "prod/dc1"), "kube-system": PLATFORM, "": PLATFORM}
+def scrape_by_namespace_label(specs, otelcol, backend, tmp_path, cases):
+    """Scrapes one target with a series per namespace in `cases`, like kube-state-metrics."""
     page = "# TYPE m gauge\n" + "".join(f'm{{marker="{ns or "node"}",namespace="{ns}"}} 1\n' for ns in cases)
 
     class Target(BaseHTTPRequestHandler):
@@ -455,7 +456,7 @@ def test_scraped_metrics_are_split_by_namespace_label(rendered, otelcol, backend
 
     target = ThreadingHTTPServer(("127.0.0.1", 0), Target)
     threading.Thread(target=target.serve_forever, daemon=True).start()
-    config = runnable_config(rendered["t-daemon"]["config"], tmp_path, backend.server_port)
+    config = runnable_config(specs["t-daemon"]["config"], tmp_path, backend.server_port)
     config["receivers"]["otlp"]["protocols"] = {"http": {"endpoint": f"127.0.0.1:{free_port()}"}}
     config["receivers"]["prometheus/test"] = {"config": {"scrape_configs": [{
         "job_name": "test", "honor_labels": True, "scrape_interval": "1s", "scrape_timeout": "1s",
@@ -464,10 +465,17 @@ def test_scraped_metrics_are_split_by_namespace_label(rendered, otelcol, backend
     for name in ("metrics/platform", "metrics/tenant"):
         config["service"]["pipelines"][name]["receivers"].append("prometheus/test")
     try:
-        check_delivery(Collector(otelcol, config, tmp_path), backend, {ns or "node": r for ns, r in cases.items()}, repeated=True)
+        collector = Collector(otelcol, config, tmp_path)
+        check_delivery(collector, backend, {ns or "node": r for ns, r in cases.items()}, repeated=True)
+        return collector
     finally:
         target.shutdown()
         target.server_close()
+
+
+def test_scraped_metrics_are_split_by_namespace_label(rendered, otelcol, backend, tmp_path):
+    cases = {DEV: tenant("dev-dc1", "id001", "dev/dc1"), PROD: tenant("prod-dc1", "id002", "prod/dc1"), "kube-system": PLATFORM, "": PLATFORM}
+    scrape_by_namespace_label(rendered, otelcol, backend, tmp_path, cases)
 
 
 def test_unattributed_pushes_are_dropped_and_counted(start_daemon, backend):
@@ -619,3 +627,92 @@ def test_kubernetes_events_get_no_pod_or_node(start_daemon, backend):
     check_delivery(daemon, backend, {"event": PLATFORM})
     # The pod address comes from the push, which real events do not have.
     assert identity(backend, "event") == {"k8s.namespace.name": "kube-system", "k8s.cluster.name": "test", "k8s.pod.ip": UNKNOWN}
+
+
+NEAR_MISS = "id001-shop-dve-dc1"
+
+
+def near_misses(collector):
+    """(metric, namespace) of everything that `debug/near-miss` wrote to the collector's log."""
+    log = collector.log.read_text()
+    assert not re.search(r'"debug/near-miss".*"data points": 0\}', log), "empty report"
+    found = re.findall(r"^(\S+)\{(.*)\} \d+$", log, re.M)
+    assert all(name.startswith("hostel.near_miss.") for name, _ in found), found
+    return {(name.rsplit(".", 1)[-1], labels.removeprefix("namespace=")) for name, labels in found}
+
+
+@pytest.fixture(params=["warn", "drop"])
+def near_miss(request, tmp_path):
+    """The config with a near-miss pattern, and the route of data from such namespaces."""
+    overlay = {"tenantNamespaceSelector": {"nearMiss": {"pattern": "id-?[0-9].*", "action": request.param}}}
+    directory = tmp_path / "near-miss"
+    directory.mkdir()
+    specs = collectors(helm_template(VALUES, values=overlay, tmp_path=directory))
+    return specs, PLATFORM if request.param == "warn" else DROPPED
+
+
+@pytest.mark.parametrize("name", ["t-daemon", "t-logs"])
+def test_near_miss_config_is_valid(near_miss, otelcol, tmp_path, name):
+    test_full_config_is_valid(near_miss[0], otelcol, tmp_path, name)
+
+
+def test_near_miss_container_logs(near_miss, otelcol, backend, tmp_path):
+    specs, route = near_miss
+    cases = {**LOG_CASES, "id001-shop-dev-dc1-extra": route, NEAR_MISS: route}
+    pods = tmp_path / "pods"
+    config = runnable_config(specs["t-logs"]["config"], tmp_path, backend.server_port)
+    receiver = config["receivers"]["file_log"]
+    receiver["include"] = [p.replace("/var/log/pods", str(pods)) for p in receiver["include"]]
+    receiver["start_at"] = "beginning"
+    for i, namespace in enumerate(cases):
+        directory = pods / f"{namespace}_app-{i}_00000000-0000-0000-0000-00000000000{i}" / "app"
+        directory.mkdir(parents=True)
+        (directory / "0.log").write_text(f"2026-01-01T00:00:00.000000000Z stdout F {namespace}\n")
+    collector = Collector(otelcol, config, tmp_path)
+    check_delivery(collector, backend, cases)
+    # Tenants and platform namespaces are not reported.
+    assert near_misses(collector) == {("logs", "id001-shop-dev-dc1-extra"), ("logs", NEAR_MISS)}
+
+
+@pytest.mark.parametrize("signal", ["metrics", "logs"])
+def test_near_miss_pushed_data(near_miss, start_daemon, backend, signal):
+    specs, route = near_miss
+    # marker: (source address, resource attributes, expected route)
+    cases = {
+        "near-miss": ("127.0.1.1", {}, route),
+        "tenant": ("127.0.1.2", {}, tenant("dev-dc1", "id001", "dev/dc1")),
+        "platform": ("127.0.1.3", {}, PLATFORM),
+        "near-miss-claims-platform": ("127.0.1.1", {"k8s.namespace.name": "kube-system"}, route),
+        "unknown-claims-near-miss": (UNKNOWN, {"k8s.namespace.name": NEAR_MISS}, route),
+    }
+    daemon = start_daemon([pod(NEAR_MISS, "127.0.1.1"), pod(DEV, "127.0.1.2"), pod("kube-system", "127.0.1.3")], specs)
+    for marker, (source, resource, _) in cases.items():
+        push(daemon, signal, marker, source, resource)
+    check_delivery(daemon, backend, {marker: route for marker, (_, _, route) in cases.items()})
+    assert near_misses(daemon) == {("logs" if signal == "logs" else "datapoints", NEAR_MISS)}
+
+
+def test_near_miss_namespace_label_of_scraped_metrics(near_miss, otelcol, backend, tmp_path):
+    specs, route = near_miss
+    cases = {NEAR_MISS: route, DEV: tenant("dev-dc1", "id001", "dev/dc1"), "kube-system": PLATFORM, "": PLATFORM}
+    collector = scrape_by_namespace_label(specs, otelcol, backend, tmp_path, cases)
+    assert near_misses(collector) == {("datapoints", NEAR_MISS)}
+
+
+def test_dropped_near_misses_are_counted(start_daemon, backend, tmp_path):
+    overlay = {"tenantNamespaceSelector": {"nearMiss": {"pattern": "id-?[0-9].*", "action": "drop"}}}
+    daemon = start_daemon([pod(NEAR_MISS, "127.0.1.1")], collectors(helm_template(VALUES, values=overlay, tmp_path=tmp_path)))
+    for signal in ("logs", "metrics"):
+        push(daemon, signal, "near-miss", "127.0.1.1")
+    patterns = [
+        rf'^otelcol_processor_filter_{counter}_filtered\S*{{[^}}]*filter="filter/near-miss-{signal}"[^}}]*}} 1$'
+        for signal, counter in (("logs", "logs"), ("metrics", "datapoints"))
+    ] + [r'^otelcol_exporter_sent_metric_points\S*{[^}]*exporter="debug/near-miss"[^}]*} [12]$']
+
+    def counted():
+        with urllib.request.urlopen(f"http://127.0.0.1:{daemon.telemetry}/metrics", timeout=10) as response:
+            metrics = response.read().decode()
+        return all(re.search(pattern, metrics, re.M) for pattern in patterns)
+
+    daemon.wait(counted)
+    check_delivery(daemon, backend, {"near-miss": DROPPED})

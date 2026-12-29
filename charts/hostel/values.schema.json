@@ -4881,6 +4881,20 @@
         },
         "pattern": {
           "type": "string"
+        },
+        "nearMiss": {
+          "description": "Names that look like a tenant namespace. `pattern` is a regex that must match the whole name; empty disables it.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "pattern": {
+              "type": "string"
+            },
+            "action": {
+              "type": "string",
+              "enum": ["warn", "drop"]
+            }
+          }
         }
       }
     },
