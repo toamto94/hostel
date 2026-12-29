@@ -18,8 +18,8 @@ per tenant), `tenantDestinations` with per-signal exporters and per-exporter
 chart bugs found by the first cluster run and tenant spoofing (done, see session
 history); 3. resource hardening (done, see session history); 4. per-tenant
 isolation: container logs wait on disk while a backend is down (done, see session
-history); metrics and pushed data still share the memory of the daemon. The chart is ready to publish, the first
-release waits for Tom (see "Releasing" in `AGENTS.md`). Later, optional step 2 of the tenant
+history); metrics and pushed data still share the memory of the daemon. The chart is published since
+2026-12-29, first version 0.1.0 (see "Releasing" in `AGENTS.md`). Later, optional step 2 of the tenant
 model: a controller as dynamic source of `tenantDestinations`.
 
 **Gaps found by the controller-design comparison (see session history):**
@@ -1262,15 +1262,17 @@ Assessment (asked by Tom: which approach is better):
   because publishing must stay a separate decision and cannot be fully undone.
 - It stops unless it runs on `main`, the entered version equals `Chart.yaml`, the
   version is new, and `tests` and `e2e` have passed for exactly this commit.
-- The installation docs use the published address. It works from the first release on.
+- The installation docs use the published address.
 - GitHub's docs disagree on whether a package first created by a workflow is private
-  or takes the visibility of the repository. So treat the first run as public.
+  or takes the visibility of the repository. In practice it was public at once.
 - Not included: signing or provenance of the chart, a listing on Artifact Hub.
 - Validated: `actionlint`; the check step against the real runs on `main` (passes for the
   current commit; refuses another branch, a wrong version, a commit without passed
   tests, and with a stubbed answer an existing tag); package, push, refused second
   push and pull with a local registry; the pulled chart renders the same manifests.
-  Not tested: login and push to ghcr.io and the GitHub release, which need a real run.
+- Released 0.1.0 from `aa257e3` with Tom's approval: both jobs passed, tag and GitHub
+  release exist, and ghcr.io serves the chart's manifest without a login. Not tested: a
+  complete download and install from ghcr.io (its download host was blocked here).
 
 ### 2026-12-29 - No collector node on pushes without a known pod
 
