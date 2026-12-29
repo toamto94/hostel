@@ -48,7 +48,8 @@ node-exporter.
   containing `unattributed`.
 - **Tenant identity on the wire**: `tenantHeaders` (e.g. `X-Scope-OrgID` for
   Mimir and Loki) and `tenantMetadata` (request metadata, e.g. a Kafka topic
-  per tenant). New tenant namespaces need no config change or restart.
+  per tenant). Namespace names are lowercase; write `{tenant|upper}` for a backend
+  that expects `ID001`. New tenant namespaces need no config change or restart.
 
 ## Quick start
 
@@ -448,7 +449,7 @@ Design decisions, validation evidence and open work:
 | resourceAttributesAction | string | `"upsert"` | Action of the `resource/global` processor for `resourceAttributes`: `upsert` (default) sets the value on all the telemetry; `insert` sets it only when the telemetry doesn't already have the attribute, as a default. Override per collector via `collectors.<name>.resourceAttributesAction`. |
 | rewriteDeprecatedComponentNames | bool | `true` | Rewrite deprecated component names (e.g. k8sattributes -> k8s_attributes processor, hostmetrics -> host_metrics receiver) in the generated config. Set to false if using older Collector images that do not recognize the new names. |
 | tenantDestinations | list | `[]` | Destinations for tenant data, used by collectors with `presets.tenantMetrics` / `presets.tenantLogs`. The first entry whose `match` (variable: value or list of values; empty matches all) fits the data receives it; tenant data without a match, or matching an entry without exporters for its signal, is dropped and counted by the `debug/tenant-unmatched` exporter. Exporters are listed per signal and become `<type>/tenant-<destination>-<signal>-<name>`; with `tenantHeaders`, `config.auth` and `config.wal` are not supported unless the exporter sets `tenantHeaders: false` (required for exporters without HTTP/gRPC auth, e.g. `kafka`). |
-| tenantHeaders | object | `{"X-Scope-OrgID":"{tenant}"}` | Request headers for tenant data (all signals), as templates over the tenant variables. Each request holds data with a single set of header values. |
+| tenantHeaders | object | `{"X-Scope-OrgID":"{tenant}"}` | Request headers for tenant data (all signals), as templates over the tenant variables. Each request holds data with a single set of header values. The modifiers `upper` and `lower` change the case, also in `tenantMetadata`. |
 | tenantMetadata | object | `{}` | Request metadata for tenant data (all signals), as templates over the tenant variables, for exporters that read client metadata, e.g. Kafka `logs.topic_from_metadata_key: topic`. |
 | tenantNamespaceSelector | object | `{"matchType":"prefix","pattern":""}` | Select tenant namespaces by prefix or regex; an empty pattern disables selection. A regex must match the whole namespace name. Named groups become variables for `tenantHeaders` and `tenantDestinations`, together with `{namespace}` and `{tenant}` (the group `tenant`, otherwise the namespace name). Use each group name only once. |
 

@@ -443,11 +443,14 @@ regex selector.
 
 {{/*
 Renders a `tenantHeaders` / `tenantMetadata` value template such as "{tenant}-{env}"
-as an OTTL value expression over the tenant attributes. Args: template, vars,
-valuesKey, attributes (OTTL attributes path, e.g. `log.attributes`).
+as an OTTL value expression over the tenant attributes. `{tenant|upper}` and
+`{tenant|lower}` change the case. Args: template, vars, valuesKey, attributes (OTTL
+attributes path, e.g. `log.attributes`).
 */}}
 {{- define "opentelemetry-kube-stack.tenantTemplateExpression" -}}
-{{- $pattern := `\{[A-Za-z_][A-Za-z0-9_]*\}` }}
+{{- /* Takes any text after `|`, so that a misspelled modifier fails instead of being sent. */}}
+{{- $pattern := `\{[A-Za-z_][A-Za-z0-9_]*\s*(?:\|[^{}]*)?\}` }}
+{{- $functions := dict "upper" "ToUpperCase" "lower" "ToLowerCase" }}
 {{- $literals := regexSplit $pattern .template -1 }}
 {{- $refs := regexFindAll $pattern .template -1 }}
 {{- if not $refs }}
@@ -459,11 +462,20 @@ valuesKey, attributes (OTTL attributes path, e.g. `log.attributes`).
 {{- $parts = append $parts (printf "\"%s\"" (include "opentelemetry-kube-stack.ottlString" $literal)) }}
 {{- end }}
 {{- if lt $i (len $refs) }}
-{{- $name := trimAll "{}" (index $refs $i) }}
+{{- $ref := splitList "|" (trimAll "{}" (index $refs $i)) }}
+{{- $name := trim (first $ref) }}
 {{- if not (hasKey $.vars $name) }}
 {{- fail (printf "%s: unknown variable {%s}; available: %s" $.valuesKey $name (keys $.vars | sortAlpha | join ", ")) }}
 {{- end }}
-{{- $parts = append $parts (printf "%s[\"%s\"]" $.attributes (index $.vars $name)) }}
+{{- $value := printf "%s[\"%s\"]" $.attributes (index $.vars $name) }}
+{{- if rest $ref }}
+{{- $modifier := trim (join "|" (rest $ref)) }}
+{{- if not (hasKey $functions $modifier) }}
+{{- fail (printf "%s: unknown modifier '%s' in %s; available: %s" $.valuesKey $modifier (index $refs $i) (keys $functions | sortAlpha | join ", ")) }}
+{{- end }}
+{{- $value = printf "%s(%s)" (get $functions $modifier) $value }}
+{{- end }}
+{{- $parts = append $parts $value }}
 {{- end }}
 {{- end }}
 {{- if eq (len $parts) 1 }}

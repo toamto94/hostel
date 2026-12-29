@@ -21,6 +21,8 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 import yaml
 
+from conftest import VALUES, collectors, helm_template
+
 SERVICE_ACCOUNT = "/var/run/secrets/kubernetes.io/serviceaccount"
 # As in a pod: the collector's own identity, which `resource_detection` reads.
 OWN = {
@@ -298,9 +300,9 @@ def start_daemon(rendered, otelcol, backend, kubernetes, tmp_path):
         pytest.skip("only Linux can connect from any loopback address")
     started = []
 
-    def start(pods):
+    def start(pods, specs=rendered):
         kubernetes.pods = pods
-        config = runnable_config(rendered["t-daemon"]["config"], tmp_path, backend.server_port, keep=["k8s_attributes"])
+        config = runnable_config(specs["t-daemon"]["config"], tmp_path, backend.server_port, keep=["k8s_attributes"])
         port, telemetry = free_port(), free_port()
         config["receivers"]["otlp"]["protocols"] = {"http": {"endpoint": f"127.0.0.1:{port}"}}
         config["service"]["telemetry"] = {"metrics": {"readers": [
@@ -500,6 +502,29 @@ def test_otlp_logs_reach_only_their_tenant(start_daemon, backend):
     for namespace, ip in ips.items():
         push(daemon, "logs", namespace, ip, labels=forged)
     check_delivery(daemon, backend, LOG_CASES)
+
+
+@pytest.mark.parametrize("signal", ["metrics", "logs"])
+def test_header_and_metadata_values_can_change_case(start_daemon, backend, tmp_path, signal):
+    values = {"tenantHeaders": {"X-Scope-OrgID": "{tenant|upper}"}, "tenantMetadata": {"topic": "{env|upper}/{dc|lower}"}}
+    specs = collectors(helm_template(VALUES, values=values, tmp_path=tmp_path))
+    # The backend sees headers only, so send the metadata as one.
+    for header in specs["t-daemon"]["config"]["extensions"]["headers_setter/tenant"]["headers"]:
+        if header["key"] == "X-Env-Dc":
+            header["from_context"] = "topic"
+    # `match` and the platform path still work on the lowercase names.
+    cases = {
+        DEV: tenant("dev-dc1", "ID001", "DEV/dc1"),
+        "id003-shop-dev-dc1": tenant("dev-dc1", "ID003", "DEV/dc1"),
+        "kube-system": PLATFORM,
+    }
+    if signal == "metrics":  # the test values have no prod destination for logs
+        cases[PROD] = tenant("prod-dc1", "ID002", "PROD/dc1")
+    ips = pods_by_namespace(cases)
+    daemon = start_daemon([pod(namespace, ip) for namespace, ip in ips.items()], specs)
+    for namespace, ip in ips.items():
+        push(daemon, signal, namespace, ip)
+    check_delivery(daemon, backend, cases)
 
 
 def test_container_logs_reach_only_their_tenant(rendered, otelcol, backend, tmp_path):
