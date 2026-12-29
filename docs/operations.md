@@ -1,0 +1,343 @@
+# Install and operate hostel
+
+How to install hostel, add and remove tenants, and find out why data is missing.
+How hostel works and all settings: [chart README](../charts/hostel/README.md).
+
+The commands assume the Helm release `hostel` in the namespace `hostel`. With
+another release name, replace the `hostel-` prefix of pods and services. The
+examples use namespaces like `id001-shop-dev-dc1`: tenant `id001`, environment
+`dev`, datacenter `dc1`.
+
+- [Install](#install)
+- [Upgrade and uninstall](#upgrade-and-uninstall)
+- [Add a tenant](#add-a-tenant)
+- [Remove a tenant](#remove-a-tenant)
+- [Find missing data](#find-missing-data)
+
+## Install
+
+### Before you start
+
+- Helm 3 or 4, and `kubectl` with cluster admin rights: the chart creates custom
+  resource definitions, cluster roles and webhooks.
+- A backend for each destination that accepts OTLP, such as Mimir for metrics and
+  Loki for logs. hostel does not install backends.
+- A namespace naming rule that tells tenants apart. Everything else depends on it.
+- About 1.1 GB of free disk per log backend on every node, below `/var/lib/otelcol`.
+  Container logs wait there while a backend is down, see "When a backend is down" in
+  the chart README.
+- If the cluster enforces Pod Security Standards, the `hostel` namespace needs the
+  level `privileged`: the `logs` collector runs as root and reads log files of the
+  node, and node-exporter uses the host network.
+
+### 1. Write the values
+
+Start from the [quick start values](../charts/hostel/README.md#quick-start) and
+save them as `values.yaml`. Four settings decide where data goes:
+
+| Setting | Decides |
+| --- | --- |
+| `tenantNamespaceSelector` | which namespaces are tenants, and the variables `{tenant}`, `{env}`, ... |
+| `tenantDestinations` | which backend a tenant's data goes to; the first match wins |
+| `tenantHeaders` | which tenant the backend stores the data under |
+| `platformExporters` | where data of all other namespaces and of the nodes goes |
+
+A regex must match the whole namespace name. **A namespace that does not match is
+a platform namespace, so its data goes to the platform backends**, also if the
+name only has a typo. Check the pattern against the real names first:
+
+```console
+kubectl get namespaces -o name | sed 's|^namespace/||' |
+  perl -ne 'print((/^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod)-(?P<dc>dc1|dc2))$/ ? "tenant    " : "platform  ") . $_)'
+```
+
+If a backend needs a login, keep it in a Secret in the `hostel` namespace and
+pass it on as an environment variable:
+
+```yaml
+extraEnvs:
+  - name: BACKEND_AUTH
+    valueFrom: {secretKeyRef: {name: backend-auth, key: authorization}}
+platformExporters:
+  logs:
+    - name: central
+      type: otlp_http
+      endpoint: https://loki-platform.example.com/otlp
+      config: {headers: {Authorization: "${env:BACKEND_AUTH}"}}
+```
+
+Use `config.headers` in `tenantDestinations` too. `config.auth` does not work
+there together with `tenantHeaders`.
+
+Collectors run on every node without a taint. To include control plane nodes:
+
+```yaml
+defaultCRConfig:
+  tolerations:
+    - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+```
+
+### 2. Install the chart
+
+```console
+git clone https://github.com/toamto94/hostel.git
+helm upgrade --install hostel hostel/charts/hostel \
+  --namespace hostel --create-namespace -f values.yaml --wait
+```
+
+Use a values file, not `--set`, because the templates contain braces.
+
+### 3. Check the installation
+
+```console
+kubectl -n hostel get pods -o wide
+kubectl -n hostel get daemonsets
+```
+
+Expect one `hostel-daemon-collector` and one `hostel-logs-collector` pod per node,
+all ready. `helm --wait` does not wait for these, because the operator creates
+them afterwards. That takes a few seconds, or up to about three minutes if hostel
+was uninstalled just before, because the new operator waits for the old one's lease.
+
+Then look in the platform backend for the metric `up`. It should be 1 for the jobs
+`node-exporter`, `kubelet` and `cadvisor` on every node with a collector.
+
+Only log lines written after the installation are collected.
+
+## Upgrade and uninstall
+
+Change `values.yaml` or update the checkout, then run the `helm upgrade` command
+from step 2 again. Changed collector settings restart the collectors node by node.
+The `logs` collector continues where it stopped. Data that applications push to a
+node while its `daemon` collector restarts is lost unless they retry.
+
+Helm does not update custom resource definitions. After updating the checkout:
+
+```console
+kubectl apply --server-side --force-conflicts \
+  -f hostel/charts/hostel/charts/otel-crds/crds \
+  -f hostel/charts/hostel/charts/prometheus-crds/crds
+```
+
+Skip the second directory if something else in the cluster, such as
+kube-prometheus-stack, manages the `monitoring.coreos.com` definitions. In that
+case also set `crds.installPrometheus: false`.
+
+Run `helm upgrade` at least once a year, because it renews the operator's webhook
+certificate, or use cert-manager (see "Limitations" in the chart README).
+
+To uninstall:
+
+```console
+helm uninstall hostel --namespace hostel
+```
+
+This leaves behind the namespace, the custom resource definitions and the
+directory `/var/lib/otelcol` on every node, which holds the read positions of the
+log files and container logs that were still waiting for a backend. Deleting the definitions also deletes every object of these kinds in
+the cluster, including ServiceMonitors of other teams.
+
+## Add a tenant
+
+### A namespace that fits the pattern
+
+Nothing changes in hostel, and nothing restarts:
+
+1. Create the namespace with a name that matches the pattern and an existing
+   destination, for example `id004-shop-dev-dc1`.
+2. Prepare the backend if it needs it: limits for the new tenant, and in Grafana a
+   data source that sends the tenant's header, such as `X-Scope-OrgID: id004`.
+   Mimir and Loki create the tenant itself with the first data.
+3. Tell the team what is collected:
+
+   | Data | What the team does |
+   | --- | --- |
+   | Container logs | Nothing, stdout and stderr are collected. |
+   | CPU, memory, restarts and events | Nothing. |
+   | Metrics of the application | Annotate the pod, not the Deployment: `prometheus.io/scrape: "true"`, `prometheus.io/port: "8080"`, and `prometheus.io/path` if it is not `/metrics`. |
+   | Pushed metrics and logs (OTLP) | Send to `hostel-daemon-collector.hostel.svc:4317` (gRPC) or `http://hostel-daemon-collector.hostel.svc:4318` (HTTP). |
+
+   Traces are accepted but not stored anywhere by default.
+4. Check that data arrives, after about a minute. `up{namespace="id004-shop-dev-dc1"}`
+   in Mimir shows annotated pods, `{k8s_namespace_name="id004-shop-dev-dc1"}` in
+   Loki shows the logs. Query with the tenant's header.
+
+### A new environment, datacenter or name pattern
+
+Extend the pattern and add the destination in the same upgrade. With only the
+pattern, the tenant's data is dropped. With only the destination, it goes to the
+platform backends.
+
+### A tenant with its own backend
+
+Add an entry for the tenant **above** the general ones, because the first match
+wins:
+
+```yaml
+tenantDestinations:
+  - name: id004
+    match: {tenant: id004}
+    exporters:
+      metrics: [{name: mimir, type: otlp_http, endpoint: https://mimir-id004.example.com/otlp}]
+      logs: [{name: loki, type: otlp_http, endpoint: https://loki-id004.example.com/otlp}]
+  - name: dev-dc1
+    # ... the existing entries
+```
+
+A signal that an entry has no exporter for is dropped; it does not fall through to
+the next entry. Helm replaces lists as a whole, so always keep all entries in the
+file.
+
+## Remove a tenant
+
+**Delete the namespace.** hostel needs no change. The data already stored stays in
+the backend until its retention ends or you delete it there. Remove the tenant's
+own entry in `tenantDestinations`, if there is one, and its data source.
+
+**Keep the namespace but stop storing its data.** Add an entry that discards it
+above all others:
+
+```yaml
+tenantDestinations:
+  - name: discard
+    match: {tenant: [id002, id007]}
+    exporters:
+      metrics: [{name: drop, type: nop, tenantHeaders: false}]
+      logs: [{name: drop, type: nop, tenantHeaders: false}]
+```
+
+Do not change `tenantNamespaceSelector` for this. A namespace that no longer
+matches counts as a platform namespace, and its data goes to the platform
+backends. For the same reason, retire an environment by removing its destination
+first, and shorten the pattern only when its namespaces are gone.
+
+## Find missing data
+
+### 1. Where should the data go?
+
+| Symptom | Likely cause |
+| --- | --- |
+| Data of one namespace is in the platform backend | The name does not match the whole `tenantNamespaceSelector` pattern. |
+| All data of one namespace is missing | No destination matches (step 3), or you query with the wrong tenant header. |
+| All data of one backend is missing | The backend is down or refuses the data (steps 3 and 4). |
+| All data of one node is missing | No collector runs there (step 2). |
+| Only pushed data is missing | See [Pushed data](#pushed-data-otlp). |
+| Only metrics of the application are missing | See [Application metrics](#application-metrics). |
+| Only logs are missing | See [Container logs](#container-logs). |
+
+### 2. Is there a collector on the pod's node?
+
+Every pod is served by the collectors on its own node. Set the two names at the
+top; `C` becomes the collector to look at. Use `daemon` for metrics, pushed data
+and events, and `logs` for container logs.
+
+```console
+NS=id001-shop-dev-dc1 POD=my-pod COLLECTOR=daemon
+
+NODE=$(kubectl -n $NS get pod $POD -o jsonpath='{.spec.nodeName}')
+C=$(kubectl -n hostel get pod -o name --field-selector spec.nodeName=$NODE \
+  -l app.kubernetes.io/name=hostel-$COLLECTOR-collector)
+echo "node: $NODE collector: $C"
+kubectl -n hostel get $C
+```
+
+- No collector: the node has a taint, see the tolerations in [Install](#1-write-the-values).
+- Not ready or restarting: `kubectl -n hostel logs $C --previous` and
+  `kubectl -n hostel describe $C`. `OOMKilled` means it needs more memory, see
+  "Overload" in the chart README.
+
+### 3. What does the collector count?
+
+Each collector counts what it sent and dropped since it started. The address is
+only reachable inside the pod, so forward it:
+
+```console
+kubectl -n hostel port-forward $C 8888
+```
+
+In a second terminal:
+
+```console
+curl -s localhost:8888/metrics | grep -v ' 0$' | grep -E \
+  '^otelcol_(exporter_(sent|send_failed|enqueue_failed|queue_size)|processor_filter|receiver_refused)'
+```
+
+Exporters are named `<type>/tenant-<destination>-<signal>-<name>` and
+`<type>/platform-<signal>-<name>`. The numbers cover all pods on the node.
+
+| Counter grows | Meaning | What to do |
+| --- | --- | --- |
+| `exporter_sent_*` of the expected exporter | The backend accepted the data. | Check the tenant header and time range of your query. |
+| `exporter_sent_*` with `debug/tenant-unmatched` | Tenant data without a destination was **dropped**. | Add or fix the entry in `tenantDestinations`. |
+| `exporter_send_failed_*` | The backend refused the data and it was **dropped**. | Read the error, step 4. |
+| `exporter_queue_size` | Data waits, the backend is slow or down. | Read the error, step 4. |
+| `exporter_enqueue_failed_*` | The queue is full and data was **dropped**. | Fix the backend, see "Overload" in the chart README. |
+| `receiver_refused_*` | The collector is short of memory. | See "Overload" in the chart README. |
+| `processor_filter_*` with `unattributed` in `filter` | Pushed data without a known pod was **dropped**. | See [Pushed data](#pushed-data-otlp). |
+| `processor_filter_*` with `filter/tenant-*` or `filter/platform-*` | Normal: each path skips the data of the other one. | Nothing. |
+
+### 4. What does the collector log?
+
+```console
+kubectl -n hostel logs $C --since=10m |
+  grep -E 'Exporting failed|Partial success|Memory usage is above'
+```
+
+`otelcol.component.id` names the exporter and `error` the reason:
+
+| Message | Meaning | What to do |
+| --- | --- | --- |
+| `Exporting failed. Will retry` with `no such host`, `connection refused` or a timeout | The backend cannot be reached. The data waits. A request is dropped after 5 minutes of retries, or after one hour in the `logs` collector. | Check the endpoint, DNS, network policies and the backend. |
+| `Dropping data` with status code 401 or 403 | Login or tenant header is missing or wrong. | Check `config.headers` and `tenantHeaders`. |
+| `Dropping data` with status code 404 | The path is wrong. | The endpoint of Mimir and Loki ends in `/otlp`, without `/v1/logs` or `/v1/metrics`. |
+| `Partial success response` | The backend refused some of the data and says why. | Often a limit of the tenant or a sample that is too old. |
+| `Memory usage is above soft limit` | New data is refused until memory is free again. | See "Overload" in the chart README. |
+
+If the collector neither counts nor logs anything for the pod, continue with the
+kind of data that is missing.
+
+### Pushed data (OTLP)
+
+- **The first pushes of a new pod are dropped** until the collector knows the pod.
+  They count as `unattributed`. If the counter keeps growing, it is one of the
+  next two cases.
+- **Pods with `hostNetwork: true` and senders outside the cluster** cannot be tied
+  to a pod. They may only name a namespace that is not a tenant, in the resource
+  attribute `k8s.namespace.name`.
+- **A gateway or proxy in between** makes all data belong to the gateway's
+  namespace. Let the applications send to hostel directly.
+- **Connections time out on some nodes.** The service only leads to the collector on
+  the same node, so nodes without a collector cannot send.
+- HTTP status 200 only means that the collector received the data. It also comes
+  back for data that is dropped later.
+
+### Application metrics
+
+Query `up{namespace="<namespace>"}` in the tenant's backend:
+
+- **1**: scraping works. Check the name of the metric.
+- **0**: the pod is found but does not answer. Check port, path and scheme
+  (`prometheus.io/scheme`), and network policies that block the `hostel` namespace.
+- **No result**: the pod is not picked up. The annotations must be on the pod
+  (`spec.template.metadata` of a Deployment), and `"true"` needs the quotes.
+
+ServiceMonitors only work for platform apps, see "Metrics of platform apps" in the
+chart README. In tenant namespaces, use the annotations.
+
+### Container logs
+
+- Only stdout and stderr are collected, not files inside the container.
+- Lines written before hostel was installed on the node are not read.
+- hostel leaves out the log lines of its own `logs` collector.
+
+### Still stuck?
+
+Compare the configuration the collector really runs with your values:
+
+```console
+kubectl -n hostel get opentelemetrycollector hostel-daemon -o yaml
+helm -n hostel get values hostel
+```
+
+Both can contain credentials if you put them in the values. Remove them before you
+share the output.

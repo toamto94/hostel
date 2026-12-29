@@ -1,5 +1,5 @@
 hostel
-Copyright 2026 The hostel authors
+Copyright 2026 Tom
 
 This chart is a modified version of the opentelemetry-kube-stack chart from
 https://github.com/open-telemetry/opentelemetry-helm-charts, licensed under the
