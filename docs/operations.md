@@ -214,6 +214,9 @@ kubectl -n hostel logs --prefix --tail=-1 --since=1h --max-log-requests=100 \
   grep -o 'hostel.near_miss[^}]*}' | sort | uniq -c
 ```
 
+The example alert `HostelTenantNamespaceMisspelled` tells you when to look, see
+[Get alerts for lost data](#get-alerts-for-lost-data).
+
 It works only for signals with `platformExporters`. To fix a name, create the namespace
 again with the right one; Kubernetes cannot rename it.
 
@@ -282,6 +285,7 @@ mimirtool rules load alerts.yaml --address=https://mimir-platform.example.com --
 | `HostelBackendRefusesData` | Data was **lost**: the backend refused it or was down for too long. |
 | `HostelQueueFull` | Data was **lost**: too much was waiting for the backend. |
 | `HostelTenantWithoutDestination` | Tenant data is **dropped**, because no entry in `tenantDestinations` matches. |
+| `HostelTenantNamespaceMisspelled` | A namespace looks like a tenant but does not match the pattern. Its data goes to the platform backends, or is **dropped** with `action: drop`. Needs `nearMiss.pattern`, see [Report misspelled names](#report-misspelled-names). |
 | `HostelPushedDataWithoutPod` | Pushed data of an unknown sender is **dropped**. |
 | `HostelQueueFilling` | Nothing is lost yet, but the backend is slow or down, or limits one tenant (only one queue fills). |
 | `HostelCollectorShortOfMemory` | A collector refuses new data. |
