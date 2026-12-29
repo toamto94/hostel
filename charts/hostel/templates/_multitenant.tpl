@@ -250,7 +250,7 @@ collector, receivers, processors, signal, path, tenantNamespaceRegex.
 {{- $config := .collector.config }}
 {{- $push := false }}
 {{- range $receiver := .receivers }}
-{{- if not (regexMatch "^(file_?log|journald|prometheus|k8s_?objects|k8s_?events|k8s_?cluster|kubelet_?stats|host_?metrics)(/|$)" $receiver) }}
+{{- if not (regexMatch "^(file_?log|journald|prometheus|k8s_?objects|k8s_?events|k8s_?cluster|kubelet_?stats|host_?metrics)(/|$)|^forward/scraped$" $receiver) }}
 {{- $push = true }}
 {{- end }}
 {{- end }}
@@ -331,6 +331,64 @@ collector, receivers, processors, signal, path, tenantNamespaceRegex.
 {{- end }}
 
 {{/*
+Keeps scraped apps from choosing a tenant, for the Prometheus receivers that do not come
+from this chart, i.e. own scrape jobs and the target allocator:
+- Labels of `target_info` become resource attributes and overwrite the namespace that
+  the service discovery found, so `k8s.*` labels are removed from every series. For
+  monitors, `protectMonitors` does the same.
+- `metrics/scraped` drops series whose `namespace` label names a tenant if the scraped
+  pod is not in a tenant namespace, or unknown. Without it, such a series would go to
+  that tenant. The receivers in `presets.tenantMetrics.trustedReceivers`, and those of
+  the chart that report on other namespaces, such as kube-state-metrics, skip this.
+Args: collector (modified), tenantNamespaceRegex.
+*/}}
+{{- define "opentelemetry-kube-stack.collector.protectScrapedNamespace" -}}
+{{- $config := .collector.config }}
+{{- $preset := dig "presets" "tenantMetrics" dict .collector }}
+{{- $pipeline := dig "service" "pipelines" "metrics" dict $config | default dict }}
+{{- if and (or $preset.enabled (dig "presets" "platformMetrics" "enabled" false .collector)) $pipeline.receivers }}
+{{- $own := list "prometheus/cadvisor" "prometheus/collectors" "prometheus/kube_state_metrics" "prometheus/kubelet" "prometheus/node_exporter" "prometheus/pod_annotations" }}
+{{- $trusted := $preset.trustedReceivers | default list }}
+{{- range $name := $trusted }}
+{{- if not (has $name $pipeline.receivers) }}
+{{- fail (printf "presets.tenantMetrics.trustedReceivers: '%s' is not a receiver of the metrics pipeline; available: %s" $name ($pipeline.receivers | sortAlpha | join ", ")) }}
+{{- end }}
+{{- end }}
+{{- $checked := list }}
+{{- $others := list }}
+{{- range $name := $pipeline.receivers }}
+{{- if and (regexMatch "^prometheus(/|$)" $name) (not (has $name $own)) }}
+{{- range $job := dig $name "config" "scrape_configs" list $config.receivers }}
+{{- $_ := set $job "metric_relabel_configs" (append ($job.metric_relabel_configs | default list) (dict "action" "labeldrop" "regex" "k8s\\..+")) }}
+{{- end }}
+{{- if or (has $name $trusted) (not $preset.enabled) }}
+{{- $others = append $others $name }}
+{{- else }}
+{{- $checked = append $checked $name }}
+{{- end }}
+{{- else }}
+{{- $others = append $others $name }}
+{{- end }}
+{{- end }}
+{{- if $checked }}
+{{- $regex := include "opentelemetry-kube-stack.ottlString" .tenantNamespaceRegex }}
+{{- $filter := "filter/claimed-namespace-metrics" }}
+{{- $condition := printf "IsMatch(datapoint.attributes[\"namespace\"], \"%s\") and not IsMatch(resource.attributes[\"k8s.namespace.name\"], \"%s\")" $regex $regex }}
+{{- $_ := set $config "processors" (mustMergeOverwrite ($config.processors | default dict) (dict $filter (dict "error_mode" "propagate" "metric_conditions" (list (dict "conditions" (list $condition)))))) }}
+{{- $processors := list }}
+{{- range $processor := $pipeline.processors }}
+{{- if regexMatch "^memory_limiter(/|$)" $processor }}
+{{- $processors = append $processors $processor }}
+{{- end }}
+{{- end }}
+{{- $_ := set $config "connectors" (mustMergeOverwrite ($config.connectors | default dict) (dict "forward/scraped" dict)) }}
+{{- $_ := set $config.service.pipelines "metrics/scraped" (dict "receivers" $checked "processors" (append $processors $filter) "exporters" (list "forward/scraped")) }}
+{{- $_ := set $pipeline "receivers" (append $others "forward/scraped") }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/*
 Settings for the `env` detector of `resource_detection`. OTEL_RESOURCE_ATTRIBUTES holds
 the collector's own pod, which must not be added to data of other pods or of no pod.
 */}}
@@ -385,6 +443,9 @@ Args: collector, values (root values).
 {{- $regex := include "opentelemetry-kube-stack.tenantNamespaceRegex" $values }}
 {{- $nearMissRegex := include "opentelemetry-kube-stack.nearMissRegex" $values }}
 {{- $nearMissAction := dig "nearMiss" "action" "" ($values.tenantNamespaceSelector | default dict) | default "warn" }}
+{{- if $regex }}
+{{- include "opentelemetry-kube-stack.collector.protectScrapedNamespace" (dict "collector" $collector "tenantNamespaceRegex" $regex) }}
+{{- end }}
 {{- $platformExporters := $values.platformExporters | default dict }}
 {{- if not (kindIs "map" $platformExporters) }}
 {{- fail "platformExporters must map signals to exporter lists, e.g. {metrics: [...], logs: [...]}" }}
@@ -1014,11 +1075,8 @@ platform label to the collector with `presets.platformMetrics`. Returns the
 collector. Args: collector (merged), values (root values).
 The admission policy in `platform-monitors.yaml` rejects the label in tenant
 namespaces. It does not see monitors that existed before it, and Helm creates it
-after the collector, so the default scrape class also drops all targets of monitors
-from tenant namespaces. Its rules run before those of the monitor, and a monitor
-cannot name another class, because there is none. `__tmp_prometheus_job_name` is set
-by the Prometheus Operator library to "<kind>/<namespace>/<name>/<index>" of the
-monitor; `job` is already the service name at that point.
+after the collector, but `protectMonitors` also drops all targets of monitors from
+tenant namespaces.
 */}}
 {{- define "opentelemetry-kube-stack.collector.applyPlatformMonitors" -}}
 {{- $collector := .collector }}
@@ -1028,15 +1086,6 @@ monitor; `job` is already the service name at that point.
 {{- fail (printf "collector %q: targetAllocator.prometheusCR.serviceMonitorSelector cannot be combined with platformMonitors.enabled, which sets it from platformMonitors.label" ($collector.suffix | default "unnamed")) }}
 {{- end }}
 {{- $label := include "opentelemetry-kube-stack.platformMonitorsLabel" $monitors | fromYaml }}
-{{- $regex := include "opentelemetry-kube-stack.tenantNamespaceRegex" .values }}
-{{- /* Prometheus matches the whole string. */}}
-{{- if ne (dig "matchType" "prefix" (.values.tenantNamespaceSelector | default dict)) "regex" }}
-{{- $regex = printf "%s.*" $regex }}
-{{- end }}
-{{- $scrapeClass := dict "name" "platform-monitors" "default" true "relabelings" (list
-  (dict "sourceLabels" (list "__tmp_prometheus_job_name") "regex" "[^/]+/([^/]+)/.+" "targetLabel" "__tmp_monitor_namespace")
-  (dict "sourceLabels" (list "__tmp_monitor_namespace") "regex" $regex "action" "drop")
-) }}
 {{- $defaults := dict }}
 {{- if eq ($collector.mode | default "deployment") "daemonset" }}
 {{- $_ := set $defaults "allocationStrategy" "per-node" }}
@@ -1047,8 +1096,44 @@ monitor; `job` is already the service name at that point.
     "enabled" true
     "serviceMonitorSelector" (dict "matchLabels" (dict $label.key $label.value))
     "denyFSAccessThroughSMs" true
-    "scrapeClasses" (list $scrapeClass)
   )
+)) }}
+{{- end }}
+{{- $collector | toYaml }}
+{{- end }}
+
+{{/*
+Sets a default scrape class for a target allocator that reads monitors. Its rules run
+before those of each monitor, and a monitor cannot name another class, because there is
+none (the values schema does not allow own classes).
+- The targets of monitors from tenant namespaces are dropped. The author of a monitor
+  can rewrite every label, also those of `target_info`, which overwrite the namespace of
+  the scraped pod, and nothing runs after these rules. So the collector could not tell
+  whose data it is. `__tmp_prometheus_job_name` is set by the Prometheus Operator library
+  to "<kind>/<namespace>/<name>[/<index>]" of the monitor; `job` is already the service
+  name at that point.
+- `k8s.*` labels of the scraped page are removed, see `protectScrapedNamespace`.
+Returns the collector. Args: collector (merged), values (root values).
+*/}}
+{{- define "opentelemetry-kube-stack.collector.protectMonitors" -}}
+{{- $collector := .collector }}
+{{- $regex := include "opentelemetry-kube-stack.tenantNamespaceRegex" .values }}
+{{- $presets := $collector.presets | default dict }}
+{{- $routes := or (dig "platformMetrics" "enabled" false $presets) (dig "tenantMetrics" "enabled" false $presets) }}
+{{- $allocator := $collector.targetAllocator | default dict }}
+{{- if and $regex $routes $allocator.enabled (dig "prometheusCR" "enabled" false $allocator) }}
+{{- /* Prometheus matches the whole string. */}}
+{{- if ne (dig "matchType" "prefix" .values.tenantNamespaceSelector) "regex" }}
+{{- $regex = printf "%s.*" $regex }}
+{{- end }}
+{{- $_ := set $allocator.prometheusCR "scrapeClasses" (list (dict
+  "name" "hostel"
+  "default" true
+  "relabelings" (list
+    (dict "sourceLabels" (list "__tmp_prometheus_job_name") "regex" "[^/]+/([^/]+)/.+" "targetLabel" "__tmp_monitor_namespace")
+    (dict "sourceLabels" (list "__tmp_monitor_namespace") "regex" $regex "action" "drop")
+  )
+  "metricRelabelings" (list (dict "action" "labeldrop" "regex" "k8s\\..+"))
 )) }}
 {{- end }}
 {{- $collector | toYaml }}

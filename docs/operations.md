@@ -214,6 +214,9 @@ kubectl -n hostel logs --prefix --tail=-1 --since=1h --max-log-requests=100 \
   grep -o 'hostel.near_miss[^}]*}' | sort | uniq -c
 ```
 
+The example alert `HostelTenantNamespaceMisspelled` tells you when to look, see
+[Get alerts for lost data](#get-alerts-for-lost-data).
+
 It works only for signals with `platformExporters`. To fix a name, create the namespace
 again with the right one; Kubernetes cannot rename it.
 
@@ -282,6 +285,7 @@ mimirtool rules load alerts.yaml --address=https://mimir-platform.example.com --
 | `HostelBackendRefusesData` | Data was **lost**: the backend refused it or was down for too long. |
 | `HostelQueueFull` | Data was **lost**: too much was waiting for the backend. |
 | `HostelTenantWithoutDestination` | Tenant data is **dropped**, because no entry in `tenantDestinations` matches. |
+| `HostelTenantNamespaceMisspelled` | A namespace looks like a tenant but does not match the pattern. Its data goes to the platform backends, or is **dropped** with `action: drop`. Needs `nearMiss.pattern`, see [Report misspelled names](#report-misspelled-names). |
 | `HostelPushedDataWithoutPod` | Pushed data of an unknown sender is **dropped**. |
 | `HostelQueueFilling` | Nothing is lost yet, but the backend is slow or down, or limits one tenant (only one queue fills). |
 | `HostelCollectorShortOfMemory` | A collector refuses new data. |
@@ -368,6 +372,7 @@ tenant: `printf id001 | md5sum | cut -c1` prints it for the tenant `id001`. The 
 | `exporter_enqueue_failed_*` | The queue is full and data was **dropped**. | Fix the backend, see "Overload" in the chart README. |
 | `receiver_refused_*` | The collector is short of memory. | See "Overload" in the chart README. |
 | `processor_filter_*` with `unattributed` in `filter` | Pushed data without a known pod was **dropped**. | See [Pushed data](#pushed-data-otlp). |
+| `processor_filter_*` with `filter/claimed-namespace-metrics` | An own scrape job or a monitor delivered metrics whose `namespace` label names a tenant, and they were **dropped**. | If the job may do that, see "Own scrape jobs" in the chart README. |
 | `processor_filter_*` with `filter/tenant-*` or `filter/platform-*` | Normal: each path skips the data of the other one. | Nothing. |
 
 ### 4. What does the collector log?

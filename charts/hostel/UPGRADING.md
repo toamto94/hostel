@@ -8,8 +8,9 @@ upstream opentelemetry-kube-stack chart (see NOTICE).
 **Upgrade while all backends work.** Otherwise container logs that wait for a tenant's
 backend stay behind, see "16 queues per tenant destination".
 
-Values of 0.1.0 still work, and the custom resource definitions are unchanged. All
-collectors restart. Kubernetes events of about 15 seconds are missing afterwards, until
+Values of 0.1.0 still work, except for own scrape jobs and target allocator setups (see
+"Own scrape jobs cannot choose a tenant"). The custom resource definitions are unchanged.
+All collectors restart. Kubernetes events of about 15 seconds are missing afterwards, until
 another collector takes over reading them.
 
 ### Queues of the daemon collector on disk
@@ -45,6 +46,18 @@ The `daemon` and `logs` collectors now also run on nodes with the taint
 pods (together 200m CPU and 512 MiB of memory requested), and the queue for container
 logs may share a disk with etcd. To keep them off, set
 `collectors.<name>.presets.controlPlaneNodes.enabled: false` for both.
+
+### Own scrape jobs cannot choose a tenant
+
+This affects you only if you added Prometheus receivers, use `scrape_configs_file`, or
+configured `targetAllocator` or `platformMonitors`.
+
+- Series whose `namespace` label names a tenant are dropped if the scraped pod is not in a
+  tenant namespace. **Your own kube-state-metrics or cAdvisor job stops feeding tenants**
+  until you list its receiver in `collectors.daemon.presets.tenantMetrics.trustedReceivers`.
+- Monitors in tenant namespaces are no longer scraped by your own target allocator setup.
+  Tenants can annotate their pods with `prometheus.io/scrape: "true"` instead.
+- Labels that start with `k8s.` are removed from scraped metrics.
 
 ### Own metrics and pushed data
 

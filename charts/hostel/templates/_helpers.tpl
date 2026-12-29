@@ -313,7 +313,8 @@ Callers must use fromYaml to get a dict.
 {{- $collector = (mergeOverwrite $base $collector) -}}
 
 {{- end -}}
-{{- include "opentelemetry-kube-stack.collector.applyPlatformMonitors" (dict "collector" $collector "values" $root.Values) -}}
+{{- $collector = include "opentelemetry-kube-stack.collector.applyPlatformMonitors" (dict "collector" $collector "values" $root.Values) | fromYaml -}}
+{{- include "opentelemetry-kube-stack.collector.protectMonitors" (dict "collector" $collector "values" $root.Values) -}}
 {{- end }}
 
 {{/*

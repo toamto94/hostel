@@ -53,6 +53,9 @@ node-exporter.
   containing `unattributed`.
   Accepted data of such senders gets no node name, because the collector cannot
   know their node. They can set `k8s.node.name` and `host.name` themselves.
+- **Scraped metrics** belong to the namespace of the scraped pod. Labels on its metrics
+  page do not change that. In your own scrape jobs, see
+  [Own scrape jobs](#own-scrape-jobs) for metrics that report on other namespaces.
 - **Tenant identity on the wire**: `tenantHeaders` (e.g. `X-Scope-OrgID` for
   Mimir and Loki) and `tenantMetadata` (request metadata, e.g. a Kafka topic
   per tenant). Namespace names are lowercase; write `{tenant|upper}` for a backend
@@ -130,6 +133,34 @@ prometheus:
   plane's) are not scraped.
 - Requires Kubernetes 1.30 or later. Further settings of the target allocator go
   in `collectors.daemon.targetAllocator`.
+
+Metrics with a `namespace` label that names a tenant are dropped, see below.
+
+## Own scrape jobs
+
+You can add Prometheus receivers in `collectors.daemon.config`, or configure
+`collectors.daemon.targetAllocator` to read monitors. Their metrics go to the
+namespace of the scraped pod:
+
+- If the pod is in a platform namespace, or its namespace is unknown (e.g.
+  `static_configs`), a series whose `namespace` label names a tenant is dropped.
+  Otherwise any such app could write into a tenant's backend.
+- For a job that is meant to report on tenants, such as your own kube-state-metrics or
+  cAdvisor job, list its receiver. Then its `namespace` label selects the tenant:
+
+  ```yaml
+  collectors:
+    daemon:
+      presets:
+        tenantMetrics:
+          trustedReceivers: [prometheus/my-ksm]
+  ```
+
+  Give it a receiver of its own. The receiver `prometheus` also holds the targets of the
+  target allocator. The built-in jobs need no entry.
+- Monitors in tenant namespaces are never scraped, because their author can rewrite all
+  labels. Tenants annotate their pods with `prometheus.io/scrape: "true"` instead.
+- Labels that start with `k8s.` are removed.
 
 ## Overload
 
@@ -419,7 +450,8 @@ Design decisions, validation evidence and open work:
 | defaultCRConfig.presets.resourceDetection.k8s_api.enabled | bool | `false` |  |
 | defaultCRConfig.presets.temporaryDiskQueue | object | `{"sizeMiB":0}` | Puts the queues of the OTLP exporters on disk, in a temporary volume of the pod. `sizeMiB` is the limit per backend and signal; 0 keeps the queues in memory. Ignored with `logsCollection.storeCheckpoints`, see `logsCollection.diskQueueMiB`. |
 | defaultCRConfig.presets.tenantLogs | object | `{"enabled":false}` | Adds the tenant logs pipelines exporting to `tenantDestinations`. |
-| defaultCRConfig.presets.tenantMetrics | object | `{"enabled":false}` | Adds the tenant metrics pipelines exporting to `tenantDestinations`. |
+| defaultCRConfig.presets.tenantMetrics | object | `{"enabled":false,"trustedReceivers":[]}` | Adds the tenant metrics pipelines exporting to `tenantDestinations`. |
+| defaultCRConfig.presets.tenantMetrics.trustedReceivers | list | `[]` | Prometheus receivers of own scrape jobs whose `namespace` label may assign a series to a tenant, e.g. `prometheus/my-ksm` for an own kube-state-metrics. List only jobs that no app can write to. The chart's own jobs need no entry. |
 | defaultCRConfig.priorityClassName | string | `""` | Priority class name for the collector |
 | defaultCRConfig.readinessProbe | object | `{}` | Readiness probe configuration for the collector |
 | defaultCRConfig.resizePolicy | list | `[]` | Resize policy for the collector container, controlling how it responds to in-place resource resizes. Requires the InPlacePodVerticalScaling feature gate (enabled by default since Kubernetes 1.33). |

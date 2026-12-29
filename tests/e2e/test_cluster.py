@@ -253,7 +253,12 @@ POLICY_BINDING = "validatingadmissionpolicybinding/hostel-platform-monitors"
 def monitored_app(namespace):
     """A pod without scrape annotations, its Service, and a ServiceMonitor with the platform label."""
     name, labels = "monitored", {"app": "monitored"}
-    metric = f'# TYPE hostel_probe_monitored gauge\nhostel_probe_monitored{{probe_ns="{namespace}"}} 1\n'
+    # The page also claims to be of another tenant, in both places that could count.
+    metric = (
+        f'# TYPE hostel_probe_monitored gauge\nhostel_probe_monitored{{probe_ns="{namespace}"}} 1\n'
+        f'# TYPE hostel_probe_claimed gauge\nhostel_probe_claimed{{probe_ns="{namespace}",namespace="{VICTIM}"}} 1\n'
+        f'# TYPE target_info gauge\ntarget_info{{"k8s.namespace.name"="{VICTIM}"}} 1\n'
+    )
     app = [
         {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "namespace": namespace, "labels": labels},
          "spec": {"terminationGracePeriodSeconds": 1, "containers": [
@@ -265,7 +270,7 @@ def monitored_app(namespace):
     monitor = {
         "apiVersion": "monitoring.coreos.com/v1", "kind": "ServiceMonitor",
         "metadata": {"name": name, "namespace": namespace, "labels": {"hostel.io/scrape": "platform"}},
-        "spec": {"selector": {"matchLabels": labels}, "endpoints": [{"port": "metrics", "path": "/metrics.txt", "interval": "10s"}]},
+        "spec": {"selector": {"matchLabels": labels}, "endpoints": [{"port": "metrics", "path": "/metrics.txt", "interval": "10s", "honorLabels": True}]},
     }
     return app, monitor
 
@@ -277,6 +282,7 @@ def test_platform_monitors_ignore_tenants(verify):
     platform_app, platform_monitor = monitored_app(PLATFORM)
     tenant_app, tenant_monitor = monitored_app(HOSTILE)
     query = "count by (probe_ns) (last_over_time(hostel_probe_monitored[$window]))"
+    claimed = "count by (probe_ns) (last_over_time(hostel_probe_claimed[$window]))"
 
     def create_tenant_monitor():
         """Returns the error, or "" if the monitor was created."""
@@ -305,6 +311,8 @@ def test_platform_monitors_ignore_tenants(verify):
         time.sleep(45)  # at least one more scrape and target refresh for the tenant's monitor
         found = {(env, org): verify.namespaces("mimir", env, org, "probe_ns", query) for env in ("dev", "prod") for org in verify.ORGS}
         assert {k: v for k, v in found.items() if v} == {("prod", "platform"): {PLATFORM}}
+        leaks = {(env, org): verify.namespaces("mimir", env, org, "probe_ns", claimed) for env in ("dev", "prod") for org in verify.ORGS}
+        assert not any(leaks.values()), leaks
 
         # With the policy back, the tenant can still remove the label.
         kubectl("create", "-f", "-", stdin=yaml.safe_dump(binding))
@@ -369,6 +377,25 @@ def test_lost_tenant_data_raises_alerts(verify):
         wait_for(lambda: any(a["exporter"].startswith(lost) for a in firing(verify, "HostelBackendRefusesData")), "no alert for refused data")
     finally:
         kubectl("-n", HOSTILE, "delete", "pod", "refused", "--ignore-not-found", "--wait=false")
+
+
+def test_misspelled_tenant_namespace_raises_an_alert(verify):
+    """`dve` is no environment. The alert may still hold from a run less than 10 minutes ago."""
+    namespace = "id001-shop-dve"
+    objects = [
+        {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": namespace}},
+        {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "app", "namespace": namespace},
+         "spec": {"terminationGracePeriodSeconds": 1, "containers": [
+             {"name": "app", "image": "busybox:1.38.0", "command": ["sh", "-c", "while true; do echo hello; sleep 5; done"]}]}},
+    ]
+    try:
+        kubectl("apply", "-f", "-", stdin=yaml.safe_dump_all(objects))
+        deadline = time.monotonic() + 180
+        while not firing(verify, "HostelTenantNamespaceMisspelled"):
+            assert time.monotonic() < deadline, "no alert for the misspelled namespace"
+            time.sleep(5)
+    finally:
+        kubectl("delete", "namespace", namespace, "--ignore-not-found", "--wait=false")
 
 
 def test_every_node_is_collected_including_the_control_plane(verify):
