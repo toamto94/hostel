@@ -171,7 +171,8 @@ Nothing changes in hostel, and nothing restarts:
 
 ### A new environment, datacenter or name pattern
 
-Extend the pattern and add the destination in the same upgrade. With only the
+Extend the pattern and add the destination in the same upgrade. Each group name may
+appear only once, so extend the group: `(?P<env>dev|prod|qa)`. With only the
 pattern, the tenant's data is dropped. With only the destination, it goes to the
 platform backends.
 

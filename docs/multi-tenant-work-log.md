@@ -26,8 +26,7 @@ model: a controller as dynamic source of `tenantDestinations`.
 header values cannot change case (e.g. backends expecting an uppercase tenant
 code). Tenant-written monitors are not supported (low priority, Tom 2026-12-29).
 
-**Known gaps to decide:** a regex reusing a group name across alternatives
-is accepted but yields wrong (empty) variables; namespaces that do not fully
+**Known gaps to decide:** namespaces that do not fully
 match the selector go to the platform backend (a separate guard selector was
 offered, not decided).
 
@@ -226,7 +225,7 @@ component support still need to be verified.
 
 | Decision | What must be established |
 | --- | --- |
-| Namespace selector | Applied to platform and tenant metrics and logs. Decide: reject or support duplicate group names; optional guard selector for near-miss names |
+| Namespace selector | Applied to platform and tenant metrics and logs. Duplicate group names fail the render. Decide: optional guard selector for near-miss names |
 | Tenant identity | Namespace ownership model; authoritative mapping; protected metadata; handling of spoofed identity in application telemetry |
 | Destinations | Decided for metrics and logs: tenant headers, endpoints per `tenantDestinations` with per-signal exporters. Platform path not routable by dimensions yet |
 | Unknown identity | Policy for absent, invalid, deleted, or unmapped tenant metadata; no accidental fallback into another tenant |
@@ -446,8 +445,8 @@ Weaknesses, in priority order:
    OTLP senders (fixed on 2026-12-28); upstream collector ClusterRole
    reads Secrets; kubelet scrapes use `insecure_skip_verify` (both reviewed on
    2026-12-29, see session history).
-6. Small items: duplicate named groups across regex alternatives (see "Resume
-   here"); no user-facing getting-started documentation.
+6. Small items: duplicate named groups across regex alternatives (rejected
+   since 2026-12-29); no user-facing getting-started documentation.
 
 ## Adding processors
 
@@ -752,6 +751,8 @@ These are design criteria to confirm, not implemented guarantees.
   (several naming conventions) compiles, but OTTL `ExtractPatterns` lets the
   last group of that name win, even when empty. The chart does not reject this
   yet; decide between failing on duplicate names or supporting them.
+  (Rejected since 2026-12-29: `tenantNamespaceRegex` fails the render, covered by
+  `tests/test_render.py`; render and routing tests pass.)
 
 ### 2026-12-27 - Logs path
 

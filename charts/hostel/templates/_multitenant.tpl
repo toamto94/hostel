@@ -19,6 +19,15 @@ Prefixes are quoted and anchored at the start; regexes must match the whole name
 {{- printf "^%s" (regexQuoteMeta $pattern) }}
 {{- else if eq $matchType "regex" }}
 {{- $_ := mustRegexMatch $pattern "" }}
+{{- /* RE2 accepts a repeated name, but ExtractPatterns then returns empty values. */}}
+{{- $names := list }}
+{{- range $group := regexFindAll `\(\?P?<\w+>` $pattern -1 }}
+{{- $name := regexReplaceAll `^\(\?P?<(.*)>$` $group "${1}" }}
+{{- if has $name $names }}
+{{- fail (printf "tenantNamespaceSelector.pattern: the group name '%s' is used more than once; put the alternatives into one group, e.g. (?P<%s>a|b)" $name $name) }}
+{{- end }}
+{{- $names = append $names $name }}
+{{- end }}
 {{- printf "^(?:%s)$" $pattern }}
 {{- else }}
 {{- fail (printf "tenantNamespaceSelector.matchType must be 'prefix' or 'regex', got '%s'" $matchType) }}
