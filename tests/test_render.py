@@ -64,22 +64,23 @@ def test_defaults_add_no_multi_tenant_pipelines():
         assert not [p for p in spec["config"]["service"]["pipelines"] if "/" in p]
 
 
-DIGITS = "0123456789abcdef"
+# First hex digits of the hash that each queue takes.
+QUEUES = {"0": "[0-3]", "1": "[4-7]", "2": "[89ab]", "3": "[cdef]"}
 
 
 def without_queue_copies(config):
-    """Checks that the 16 queues of a destination only differ in their digit and keeps the first."""
+    """Checks that the 4 queues of a destination only differ in their number and keeps the first."""
     config = copy.deepcopy(config)
     for section in (config["exporters"], config["service"]["pipelines"]):
         for first in [name for name in section if name.endswith(".0")]:
-            for digit in DIGITS[1:]:
+            for digit in list(QUEUES)[1:]:
                 expected = json.dumps(section[first]).replace('.0"', f'.{digit}"')
                 assert json.dumps(section.pop(first[:-1] + digit)) == expected
     for connector in config["connectors"].values():
         if "default_pipelines" not in connector:
             routes = [(route["condition"], *route["pipelines"]) for route in connector["table"]]
             pipeline = routes[0][1][:-1]
-            assert routes == [(f'otelcol.client.metadata["tenant_queue"][0] == "{d}"', pipeline + d) for d in DIGITS]
+            assert routes == [(f'IsMatch(otelcol.client.metadata["tenant_queue"][0], "{digits}")', pipeline + q) for q, digits in QUEUES.items()]
             del connector["table"][1:]
     return config
 
@@ -264,8 +265,8 @@ def test_log_queue_is_on_disk(tmp_path, exporter, queue, retry):
         actual = config.get("sending_queue")
         if actual and "batch" in actual:
             actual["batch"].pop("partition", None)
-        if split and name.endswith(".0"):  # the limit is the total of the 16 queues
-            assert actual == {**queue, "queue_size": queue["queue_size"] // 16}
+        if split and name.endswith(".0"):  # the limit is the total of the 4 queues
+            assert actual == {**queue, "queue_size": queue["queue_size"] // 4}
         else:
             assert actual == queue
         assert config.get("retry_on_failure", {}).get("max_elapsed_time") == retry
@@ -286,15 +287,15 @@ def tenant_exporters(tmp_path, signal, exporters, **values):
     [
         ({"queue_size": 3}, 1),
         # A queue smaller than a batch keeps the collector from starting.
-        ({"queue_size": 32000, "sizer": "items", "batch": {"min_size": 5000}}, 5000),
+        ({"queue_size": 32000, "sizer": "items", "batch": {"min_size": 9000}}, 9000),
         ({"queue_size": 32000, "sizer": "items", "batch": {}}, 8192),
-        ({"queue_size": 32000, "sizer": "bytes", "batch": {"sizer": "items", "min_size": 5000}}, 2000),
-        ({"queue_size": 32000, "batch": {"min_size": 5000}}, 2000),
+        ({"queue_size": 32000, "sizer": "bytes", "batch": {"sizer": "items", "min_size": 5000}}, 8000),
+        ({"queue_size": 32000, "batch": {"min_size": 5000}}, 8000),
     ],
 )
 def test_queue_size_is_the_total(tmp_path, queue, size):
     _, exporters = tenant_exporters(tmp_path, "metrics", [{**EXPORTER, "config": {"sending_queue": queue}}])
-    assert len(exporters) == 16
+    assert len(exporters) == 4
     assert {e["sending_queue"]["queue_size"] for e in exporters.values()} == {size}
 
 
@@ -302,8 +303,8 @@ def test_only_otlp_exporters_are_split(tmp_path):
     kafka = {"name": "k", "type": "kafka"}
     config, exporters = tenant_exporters(tmp_path, "logs", [kafka, EXPORTER])
     assert "auth" not in exporters["kafka/tenant-d-logs-k"]  # Kafka has its own login settings
-    assert set(exporters) == {"kafka/tenant-d-logs-k", *(f"otlp_http/tenant-d-logs-x.{d}" for d in DIGITS)}
-    for digit in DIGITS:
+    assert set(exporters) == {"kafka/tenant-d-logs-k", *(f"otlp_http/tenant-d-logs-x.{d}" for d in QUEUES)}
+    for digit in QUEUES:
         pipeline = config["service"]["pipelines"][f"logs/tenant-d.{digit}"]
         assert pipeline["exporters"] == ["kafka/tenant-d-logs-k", f"otlp_http/tenant-d-logs-x.{digit}"]
 

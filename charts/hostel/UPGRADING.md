@@ -8,6 +8,9 @@ upstream opentelemetry-kube-stack chart (see NOTICE).
 Values with `platformExporters` or `nearMiss.action: drop` stop the upgrade with an error
 until you change them as described here. All collectors restart.
 
+**Upgrade while all backends work.** Otherwise some container logs that wait for a tenant's
+backend stay behind, see "4 instead of 16 queues per tenant destination".
+
 ### `platformExporters` is now `platformDestination.exporters`
 
 The platform destination now looks like a tenant destination. Move the content one level
@@ -24,7 +27,8 @@ platformDestination:
     metrics: [{name: central, type: otlp_http, endpoint: https://mimir.example.com/otlp}]
 ```
 
-Exporter names and queues do not change, so waiting data is still sent.
+The names and queues of the platform exporters do not change, so their waiting data is
+still sent.
 
 ### `nearMiss.action` is removed
 
@@ -38,6 +42,22 @@ If a collector routes a signal, an own metrics or logs pipeline with the same
 receiver and an exporter other than `debug` now fails, because it would send the data of
 all tenants to one place. Use `processors` and `exporters` of a destination instead, or
 give the pipeline a receiver of its own.
+
+### 4 instead of 16 queues per tenant destination
+
+- The names of tenant OTLP exporters now end in `.0` to `.3` instead of `.0` to `.f`. Adjust
+  dashboards and alerts that name a queue, and settings for these exporters under
+  `collectors.<name>.config.exporters`.
+- Each queue has a quarter of the limit instead of a sixteenth. The total is the same, so a
+  tenant can bridge longer outages.
+- **Container logs that wait on disk during the upgrade:** those in the old queues `.0` to
+  `.3` are still sent, with the right tenant. Those in `.4` to `.f` are not. They stay in
+  `/var/lib/otelcol/queue` on the node, for example in
+  `exporter_otlp_http_tenant-dev-logs-loki.d_logs`. To send them, roll back with
+  `helm rollback` until the backend has received them, then upgrade again.
+- Delete the files with `.4` to `.f` in their name afterwards.
+- Metrics, pushed data and events that wait on disk are lost when the `daemon` pods
+  restart, as with every upgrade.
 
 ### Tenant attributes are now called `hostel.*`
 

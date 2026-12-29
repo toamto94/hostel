@@ -24,7 +24,7 @@ examples use namespaces like `id001-shop-dev-dc1`: tenant `id001`, environment
 - A backend for each destination that accepts OTLP, such as Mimir for metrics and
   Loki for logs. hostel does not install backends.
 - A namespace naming rule that tells tenants apart. Everything else depends on it.
-- About 1.3 GB of free disk per log backend on every node, below `/var/lib/otelcol`.
+- About 1.1 GB of free disk per log backend on every node, below `/var/lib/otelcol`.
   Container logs wait there while a backend is down, see
   [When a backend is down](overload.md#when-a-backend-is-down).
 - If the cluster enforces Pod Security Standards, the `hostel` namespace needs the
@@ -304,11 +304,11 @@ mimirtool rules load alerts.yaml --address=https://mimir-platform.example.com --
 | `HostelCollectorMetricsMissing` | The counters do not arrive, so the other alerts cannot fire. |
 
 The label `exporter` names the destination, the signal and, for tenant OTLP exporters,
-one of 16 queues (`.0` to `.f`). The counters do not name the tenant or namespace, but
+one of 4 queues (`.0` to `.3`). The counters do not name the tenant or namespace, but
 each tenant uses only one queue, see
 [What does the collector count?](#3-what-does-the-collector-count)
 
-One dead backend can raise up to 16 alerts per tenant destination and signal. To get one
+One dead backend can raise up to 4 alerts per tenant destination and signal. To get one
 notification for them, group by `alertname` and not by `exporter` in Alertmanager
 (`group_by: [alertname]`).
 
@@ -371,7 +371,9 @@ curl -s localhost:8888/metrics | grep -v ' 0$' | grep -E \
 
 Exporters are named `<type>/tenant-<destination>-<signal>-<name>` and
 `<type>/platform-<signal>-<name>`. Tenant OTLP exporters also end in the queue of the
-tenant: `printf id001 | md5sum | cut -c1` prints it for the tenant `id001`. The numbers cover all pods on the node.
+tenant. The first digit that `printf id001 | md5sum` prints for the tenant `id001` tells
+which: 0-3 is `.0`, 4-7 is `.1`, 8-b is `.2`, and c-f is `.3`. The numbers cover all pods
+on the node.
 
 | Counter grows | Meaning | What to do |
 | --- | --- | --- |
