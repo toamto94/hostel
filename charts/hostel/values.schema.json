@@ -1373,6 +1373,16 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "controlPlaneNodes": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "description": "Lets the collector run on control plane nodes, by adding their usual `NoSchedule` taint to `tolerations`.",
+                  "type": "boolean"
+                }
+              }
+            },
             "platformMetrics": {
               "type": "object",
               "additionalProperties": false,

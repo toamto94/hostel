@@ -953,3 +953,15 @@ monitor; `job` is already the service name at that point.
 {{- end }}
 {{- $collector | toYaml }}
 {{- end }}
+
+{{/*
+Tolerations of a collector: its own (or those of defaultCRConfig), plus the control
+plane taint with `presets.controlPlaneNodes`, so that own tolerations do not replace it.
+*/}}
+{{- define "opentelemetry-kube-stack.collector.tolerations" -}}
+{{- $tolerations := .tolerations | default list }}
+{{- if dig "presets" "controlPlaneNodes" "enabled" false . }}
+{{- $tolerations = append $tolerations (dict "key" "node-role.kubernetes.io/control-plane" "operator" "Exists" "effect" "NoSchedule") | uniq }}
+{{- end }}
+{{- toYaml $tolerations }}
+{{- end }}

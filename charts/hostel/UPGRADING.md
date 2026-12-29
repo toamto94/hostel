@@ -3,6 +3,14 @@
 This file was modified for hostel. The sections with versions below come from the
 upstream opentelemetry-kube-stack chart (see NOTICE).
 
+## hostel: collectors on control plane nodes
+
+The `daemon` and `logs` collectors now also run on nodes with the taint
+`node-role.kubernetes.io/control-plane:NoSchedule`. Each of these nodes gets two more
+pods (together 200m CPU and 512 MiB of memory requested), and the queue for container
+logs may share a disk with etcd. To keep them off, set
+`collectors.<name>.presets.controlPlaneNodes.enabled: false` for both.
+
 ## hostel: one role per collector
 
 - The shared ClusterRole `<release>-collector` is replaced by one role per collector and
