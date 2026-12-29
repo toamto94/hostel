@@ -27,7 +27,7 @@ each node
   one request per tenant, with its header            platform destination
              │
              ▼ first matching destination, else dropped and counted
-  tenant exporters (16 queues per destination)
+  tenant exporters (4 queues per destination)
 ```
 
 In the Collector's configuration, every `<signal>` (`metrics`, `logs`) has a pipeline
@@ -101,9 +101,10 @@ and alerts use them, while the names of the OpenTelemetry receivers are still ch
 ### Outages and noisy tenants
 
 Data waits on the node's disk while an OTLP or Kafka backend is down. The OTLP exporters of
-a destination have 16 queues, and a tenant always uses the same one, so a tenant that its
-backend slows down delays only the few that share its queue. A fixed number keeps new tenants
-free of configuration changes; one queue per tenant would not. Rate and series limits belong
+a destination have 4 queues, and a tenant always uses the same one, so a tenant that its
+backend slows down delays only those that share its queue. More queues would protect a few
+more tenants, but each one repeats the exporters in the configuration and costs memory. A
+fixed number keeps new tenants free of configuration changes; one queue per tenant would not. Rate and series limits belong
 in the backend, because the Collector has none per tenant. Details:
 [Backend outages and overload](overload.md).
 

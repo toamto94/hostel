@@ -4,8 +4,8 @@
 # fires: docs/operations.md, "Find missing data".
 #
 # The counters exist per exporter, not per tenant. A tenant destination with OTLP
-# exporters has 16 of them per signal, one per queue, and each tenant uses one queue. So
-# one dead backend can raise up to 16 alerts per signal. Group them in Alertmanager by
+# exporters has 4 of them per signal, one per queue, and each tenant uses one queue. So
+# one dead backend can raise up to 4 alerts per signal. Group them in Alertmanager by
 # `alertname`, not by `exporter`.
 #
 # A counter often appears only with the first loss, which `increase` does not see. That is
@@ -16,7 +16,7 @@ groups:
     rules:
       # The label `exporter` names the destination: <type>/tenant-<destination>-<signal>-<name>
       # or <type>/platform-<signal>-<name>. Tenant OTLP exporters also end in their queue,
-      # .0 to .f; docs/operations.md shows how to find the queue of a tenant.
+      # .0 to .3; docs/operations.md shows how to find the queue of a tenant.
       - alert: HostelBackendRefusesData
         expr: |
           sum by (exporter) (

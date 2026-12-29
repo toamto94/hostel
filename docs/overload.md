@@ -33,11 +33,11 @@ For the `daemon` collector:
 
 - **Limit:** `collectors.daemon.presets.temporaryDiskQueue.sizeMiB`, 200 MiB per backend
   and signal (metrics and logs count separately); 0 keeps the queues in memory. A
-  destination's tenants get a sixteenth each, 12.5 MiB, see
+  tenant can use a quarter of it, 50 MiB, see
   [When one tenant sends too much](#when-one-tenant-sends-too-much). In a test with short
-  labels that held about 130000 data points, or 65 minutes for a tenant with 1000 series
-  per node scraped every 30 seconds. Longer labels need more space.
-- **Free disk:** up to 25% more than the limit for a tenant destination. With one platform
+  labels, 12.5 MiB held about 130000 data points. So 50 MiB last about 4 hours for a tenant
+  with 1000 series per node scraped every 30 seconds. Longer labels need more space.
+- **Free disk:** up to 30% more than the limit for a tenant destination. With one platform
   backend and three destinations for both signals, keep about 2 GB free. It counts as
   ephemeral storage of the pod: a node that runs out of disk evicts pods, and the waiting
   data is lost.
@@ -46,13 +46,12 @@ For the `daemon` collector:
 
 For container logs:
 
-- **Free disk:** up to 1000 MiB per log backend on each node, plus about 10% for the
-  platform backend and 25% for a tenant destination. With one platform backend and
-  three tenant destinations, keep about 5.5 GB free. The space is released when the
-  queue has drained.
+- **Free disk:** up to 1000 MiB per log backend on each node, plus about 10%. With one
+  platform backend and three tenant destinations, keep about 5 GB free. The space is
+  released when the queue has drained.
 - **Limit:** `collectors.logs.presets.logsCollection.diskQueueMiB`; 0 keeps the queue in
   memory. A `sending_queue.queue_size` in an exporter's `config` replaces the limit for
-  that exporter. Tenants get a sixteenth of the limit each.
+  that exporter. A tenant can use a quarter of the limit.
 - **Queue full:** new logs for that queue are dropped and counted in
   `otelcol_exporter_enqueue_failed_log_records`. If the disk itself is full, most
   waiting logs are lost, so keep the limit below the free space.
@@ -64,20 +63,21 @@ For container logs:
 
 ## When one tenant sends too much
 
-The tenants of a destination are spread over 16 queues by a hash of the `tenant`
+The tenants of a destination are spread over 4 queues by a hash of the `tenant`
 variable. A tenant that sends more than the backend accepts fills only its own queue.
 New tenants need no config change. This applies to OTLP exporters, not to `kafka`, where
 the tenants of a destination share one queue; `splitTenantQueues: false` goes back to one
 queue.
 
-- **Shared queues:** two tenants have a 1 in 16 chance of using the same queue, and then
-  still delay each other. The exporter name ends in the queue, the first digit of the
-  MD5: `printf id001 | md5sum | cut -c1` prints `d` for
-  `otlp_http/tenant-dev-dc1-logs-loki.d`. To separate a tenant for good, give it its own
-  entry in `tenantDestinations`, before the others.
-- **Queue size:** the limit is the total, so each queue of a destination has a sixteenth:
-  62.5 MiB of container logs by default. While the backend is down, a tenant that logs
-  1 MB/s on a node loses new logs after about a minute. Raise `diskQueueMiB` if that is
+- **Shared queues:** two tenants have a 1 in 4 chance of using the same queue, and then
+  still delay each other. To separate a tenant for good, give it its own entry in
+  `tenantDestinations`, before the others.
+- **Queue of a tenant:** the exporter name ends in the queue, for example
+  `otlp_http/tenant-dev-dc1-logs-loki.3`. The first digit of the tenant's MD5
+  (`printf id001 | md5sum`) selects it: 0-3 is `.0`, 4-7 is `.1`, 8-b is `.2`, c-f is `.3`.
+- **Queue size:** the limit is the total, so each queue of a destination has a quarter:
+  250 MiB of container logs by default. While the backend is down, a tenant that logs
+  1 MB/s on a node loses new logs after about four minutes. Raise `diskQueueMiB` if that is
   too short. Without a `queue_size`, each queue in memory holds 1000 requests.
 - **Rate and series limits** belong in the backend, because the Collector has none per
   tenant. Loki and Mimir have them. Rejected data (status 429) is retried and waits in
