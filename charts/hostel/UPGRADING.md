@@ -3,6 +3,15 @@
 This file was modified for hostel. The sections with versions below come from the
 upstream opentelemetry-kube-stack chart (see NOTICE).
 
+## hostel: queues of the daemon collector on disk
+
+- Metrics, pushed data and events that wait for an OTLP backend are now in a temporary
+  volume of the pod, up to 200 MiB per backend and signal, plus up to 25%. Check the free
+  disk space of the nodes, or set `collectors.daemon.presets.temporaryDiskQueue.sizeMiB: 0`
+  to keep them in memory.
+- The metrics exporters of the platform also send one request at a time, unless
+  `num_consumers` is set.
+
 ## hostel: 16 queues per tenant destination
 
 - Tenants of a destination no longer share one queue. Names of tenant OTLP exporters now

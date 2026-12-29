@@ -183,8 +183,13 @@ spec:
   {{- toYaml . | nindent 4}}
   {{- end }}
   {{- end }}
-  {{- if or ((dig "presets" "logsCollection" "enabled" false $collector)) ((dig "presets" "hostMetrics" "enabled" false $collector)) ((dig "presets" "profiling" "enabled" false $collector)) ($collector.volumeMounts) }}
+  {{- $temporaryDiskQueue := include "opentelemetry-kube-stack.collector.temporaryDiskQueueMiB" $collector | int64 }}
+  {{- if or $temporaryDiskQueue ((dig "presets" "logsCollection" "enabled" false $collector)) ((dig "presets" "hostMetrics" "enabled" false $collector)) ((dig "presets" "profiling" "enabled" false $collector)) ($collector.volumeMounts) }}
   volumeMounts:
+  {{- if $temporaryDiskQueue }}
+  - name: exporter-queue
+    mountPath: /var/lib/otelcol/queue
+  {{- end }}
   {{- if (dig "presets" "logsCollection" "enabled" false $collector) }}
   - name: varlogpods
     mountPath: /var/log/pods
@@ -264,8 +269,12 @@ spec:
   tolerations:
   {{- toYaml . | nindent 4 }}
   {{- end }}
-  {{- if or ((dig "presets" "logsCollection" "enabled" false $collector)) ((dig "presets" "hostMetrics" "enabled" false $collector)) ((dig "presets" "profiling" "enabled" false $collector)) ($collector.volumes) }}
+  {{- if or $temporaryDiskQueue ((dig "presets" "logsCollection" "enabled" false $collector)) ((dig "presets" "hostMetrics" "enabled" false $collector)) ((dig "presets" "profiling" "enabled" false $collector)) ($collector.volumes) }}
   volumes:
+  {{- if $temporaryDiskQueue }}
+  - name: exporter-queue
+    emptyDir: {}
+  {{- end }}
   {{- if (dig "presets" "logsCollection" "enabled" false $collector) }}
   - name: varlogpods
     hostPath:

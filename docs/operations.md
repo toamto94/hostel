@@ -296,7 +296,7 @@ kubectl -n hostel logs $C --since=10m |
 
 | Message | Meaning | What to do |
 | --- | --- | --- |
-| `Exporting failed. Will retry` with `no such host`, `connection refused` or a timeout | The backend cannot be reached. The data waits. A request is dropped after 5 minutes of retries, or after one hour in the `logs` collector. | Check the endpoint, DNS, network policies and the backend. |
+| `Exporting failed. Will retry` with `no such host`, `connection refused` or a timeout | The backend cannot be reached. The data waits. A request is dropped after 5 minutes of retries, or after one hour with a queue on disk (default). | Check the endpoint, DNS, network policies and the backend. |
 | `Exporting failed. Will retry` with status code 429 | The backend limits this tenant. Its data waits, and is dropped when its queue is full. | Raise the tenant's limit in the backend, or reduce what it sends. |
 | `Dropping data` with status code 401 or 403 | Login or tenant header is missing or wrong. | Check `config.headers` and `tenantHeaders`. |
 | `Dropping data` with status code 404 | The path is wrong. | The endpoint of Mimir and Loki ends in `/otlp`, without `/v1/logs` or `/v1/metrics`. |

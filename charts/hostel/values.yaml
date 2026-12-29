@@ -626,6 +626,11 @@ defaultCRConfig:
       # -- The maximum bytes size of the recombined field.
       # Once the size exceeds the limit, all received entries of the source will be combined and flushed.
       maxRecombineLogSize: 102400
+    # -- Puts the queues of the OTLP exporters on disk, in a temporary volume of the pod.
+    # `sizeMiB` is the limit per backend and signal; 0 keeps the queues in memory. Ignored
+    # with `logsCollection.storeCheckpoints`, see `logsCollection.diskQueueMiB`.
+    temporaryDiskQueue:
+      sizeMiB: 0
     # -- Configures the collector to collect host metrics.
     # Adds the host_metrics receiver to the metrics pipeline
     # and adds the necessary volumes and volume mounts.
@@ -855,6 +860,8 @@ collectors:
     # Mutually exclusive with `presets.prometheus.*`, which this chart uses by default.
     scrape_configs_file: ""
     presets:
+      temporaryDiskQueue:
+        sizeMiB: 200
       platformMetrics:
         enabled: true
       tenantMetrics:

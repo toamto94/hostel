@@ -183,6 +183,7 @@ def test_platform_monitors_keep_target_allocator_settings(tmp_path):
     assert rendered["prometheusCR"]["serviceMonitorSelector"] == {"matchLabels": {"a/b": "c"}}
 
 
+NO_DISK = {"presets": {"temporaryDiskQueue": {"sizeMiB": 0}}}
 DISK = {"storage": "file_storage/queue", "sizer": "bytes", "queue_size": 1000 * 2**20}
 
 
@@ -201,7 +202,7 @@ DISK = {"storage": "file_storage/queue", "sizer": "bytes", "queue_size": 1000 * 
 )
 def test_log_queue_is_on_disk(tmp_path, exporter, queue, retry):
     exporters = {"logs": [{**EXPORTER, **exporter}]}
-    overlay = {"tenantHeaders": {"X-Scope-OrgID": None}, "platformExporters": exporters, "tenantDestinations": [{"name": "d", "exporters": exporters}]}
+    overlay = {"collectors": {"daemon": NO_DISK}, "tenantHeaders": {"X-Scope-OrgID": None}, "platformExporters": exporters, "tenantDestinations": [{"name": "d", "exporters": exporters}]}
     specs = collectors(helm_template(VALUES, values=overlay, tmp_path=tmp_path))
     kind = exporter.get("type", EXPORTER["type"])
     split = queue is not None and queue.get("enabled", True)
@@ -215,7 +216,6 @@ def test_log_queue_is_on_disk(tmp_path, exporter, queue, retry):
         else:
             assert actual == queue
         assert config.get("retry_on_failure", {}).get("max_elapsed_time") == retry
-        # The daemon has no directory on the host.
         assert "storage" not in specs["t-daemon"]["config"]["exporters"][name].get("sending_queue", {})
     on_disk = bool(queue and "storage" in queue)
     assert ("file_storage/queue" in specs["t-logs"]["config"]["service"]["extensions"]) == on_disk
@@ -255,17 +255,48 @@ def test_only_otlp_exporters_are_split(tmp_path):
 
 
 def test_queues_can_stay_shared(tmp_path):
-    config, exporters = tenant_exporters(tmp_path, "metrics", [EXPORTER], splitTenantQueues=False)
+    config, exporters = tenant_exporters(tmp_path, "metrics", [EXPORTER], splitTenantQueues=False, collectors={"daemon": NO_DISK})
     assert set(exporters) == {"otlp_http/tenant-d-metrics-x"}
-    assert "sending_queue" not in exporters["otlp_http/tenant-d-metrics-x"]
+    assert exporters["otlp_http/tenant-d-metrics-x"]["sending_queue"] == {"num_consumers": 1}
     assert "tenant_queue" not in json.dumps(config)
 
 
 def test_metrics_are_sent_in_order(tmp_path):
     own = {**EXPORTER, "name": "own", "config": {"sending_queue": {"num_consumers": 4}}}
-    _, exporters = tenant_exporters(tmp_path, "metrics", [EXPORTER, own])
+    platform = {"metrics": [EXPORTER, {"name": "k", "type": "kafka"}]}
+    config, exporters = tenant_exporters(tmp_path, "metrics", [EXPORTER, own], platformExporters=platform, collectors={"daemon": NO_DISK})
+    assert config["exporters"]["otlp_http/platform-metrics-x"]["sending_queue"] == {"num_consumers": 1}
+    assert "sending_queue" not in config["exporters"]["kafka/platform-metrics-k"]
     assert exporters["otlp_http/tenant-d-metrics-x.0"]["sending_queue"] == {"num_consumers": 1}
     assert exporters["otlp_http/tenant-d-metrics-own.0"]["sending_queue"] == {"num_consumers": 4}
+
+
+def test_daemon_queues_are_in_a_temporary_volume(tmp_path):
+    exporters = [EXPORTER, {"name": "k", "type": "kafka"}]
+    overlay = {
+        "platformExporters": {"metrics": exporters, "logs": exporters},
+        "collectors": {"logs": {"presets": {"temporaryDiskQueue": {"sizeMiB": 5}}}},
+    }
+    specs = collectors(helm_template(VALUES, values=overlay, tmp_path=tmp_path))
+    daemon, logs = specs["t-daemon"], specs["t-logs"]
+    disk = {**DISK, "queue_size": 200 * 2**20}
+    assert daemon["config"]["exporters"]["otlp_http/platform-logs-x"]["sending_queue"] == disk
+    assert daemon["config"]["exporters"]["otlp_http/platform-metrics-x"]["sending_queue"] == {**disk, "num_consumers": 1}
+    assert "sending_queue" not in daemon["config"]["exporters"]["kafka/platform-logs-k"]
+    # A temporary volume needs no root, unlike a host directory.
+    assert daemon["volumes"] == [{"name": "exporter-queue", "emptyDir": {}}]
+    assert daemon["volumeMounts"] == [{"name": "exporter-queue", "mountPath": "/var/lib/otelcol/queue"}]
+    assert "runAsUser" not in (daemon.get("securityContext") or {})
+    # The host directory wins where both are set.
+    assert logs["config"]["exporters"]["otlp_http/platform-logs-x"]["sending_queue"] == DISK
+    assert "exporter-queue" not in [v["name"] for v in logs["volumes"]]
+
+
+def test_daemon_queues_can_stay_in_memory(tmp_path):
+    overlay = {"collectors": {"daemon": NO_DISK}}
+    daemon = collectors(helm_template(VALUES, values=overlay, tmp_path=tmp_path))["t-daemon"]
+    assert "volumes" not in daemon and "volumeMounts" not in daemon
+    assert "file_storage" not in json.dumps(daemon["config"])
 
 
 @pytest.mark.parametrize("preset", [{"diskQueueMiB": 0}, {"storeCheckpoints": False}])

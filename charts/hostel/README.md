@@ -139,11 +139,31 @@ this for busy nodes. The other settings follow from the limit:
 - **Container logs** wait in a queue on the node's disk, so other tenants are not
   delayed and a restart of the collector loses nothing from the queue. This applies
   to OTLP exporters (`otlp_http`, `otlp_grpc`) of the `logs` collector.
-- **Everything else** (metrics, pushed data, events, other exporter types) waits in
-  memory. A long outage can fill it, and then data of all tenants is refused.
+- **Metrics, pushed data and events** of the `daemon` collector also wait on disk, but in
+  a temporary volume of the pod (`emptyDir`), so that this collector needs no root. The
+  data survives a crash of the collector, but not the deletion of the pod, for example by
+  an upgrade during the outage.
+- **Other exporter types** wait in memory. A long outage can fill it, and then data of all
+  tenants is refused.
 
-The queue needs no PersistentVolume or StorageClass. It is in `/var/lib/otelcol/queue`
-on the node, next to the read offsets.
+No PersistentVolume or StorageClass is needed. The container logs are in
+`/var/lib/otelcol/queue` on the node, next to the read offsets.
+
+For the `daemon` collector:
+
+- **Limit:** `collectors.daemon.presets.temporaryDiskQueue.sizeMiB`, 200 MiB per backend
+  and signal (metrics and logs count separately); 0 keeps the queues in memory. A
+  destination's tenants get a sixteenth each, 12.5 MiB, see below. In a test with short
+  labels that held about 130000 data points, or 65 minutes for a tenant with 1000 series
+  per node scraped every 30 seconds. Longer labels need more space.
+- **Free disk:** up to 25% more than the limit for a tenant destination. With one platform
+  backend and three destinations for both signals, keep about 2 GB free. It counts as
+  ephemeral storage of the pod: a node that runs out of disk evicts pods, and the waiting
+  data is lost.
+- **Old samples:** Mimir rejects samples that are more than about an hour older than the
+  newest of the tenant, unless `out_of_order_time_window` is set.
+
+For container logs:
 
 - **Free disk:** up to 1000 MiB per log backend on each node, plus about 10% for the
   platform backend and 25% for a tenant destination. With one platform backend and
@@ -180,10 +200,9 @@ New tenants need no config change. This applies to OTLP exporters;
 - **Rate and series limits** belong in the backend, because the Collector has none per
   tenant. Loki and Mimir have them. Rejected data (status 429) is retried and waits in
   the tenant's queue. Mimir drops series above its series limit without a retry.
-- **Order of metrics:** each metrics queue sends one request at a time (`num_consumers: 1`),
+- **Order of metrics:** each metrics queue, also that of a platform backend, sends one request at a time (`num_consumers: 1`),
   because Mimir rejects samples that arrive out of order.
-- **Not separated:** the memory of the collector. Metrics and pushed data of one tenant
-  can still fill it, and then data of all tenants is refused.
+- **Not separated:** the memory and CPU of the collector, which all tenants on a node use.
 
 The `metrics` and `logs` pipelines, which only print a summary with the `debug`
 exporter, are left out when a platform or tenant path replaces them. Give such a
@@ -226,9 +245,9 @@ collector logs `failed to verify certificate`.
 
 ## Limitations
 
-- All tenants on a node share the memory of its collectors. If a metrics backend is
-  down for long, its waiting data can fill that memory, and then metrics and pushed
-  data of all tenants are refused until there is room again (see "Overload").
+- All tenants on a node share the memory and CPU of its collectors. Exporters that cannot
+  wait on disk (not OTLP) can fill the memory while their backend is down, and then new
+  data of all tenants is refused until there is room again (see "Overload").
 - The operator webhook certificate is self-signed and expires after 365 days;
   every `helm upgrade` renews it. If cert-manager is installed, set
   `opentelemetry-operator.admissionWebhooks.certManager.enabled: true` instead.
@@ -285,6 +304,7 @@ Design decisions, validation evidence and open work:
 | collectors.daemon.presets.prometheus.podAnnotations.enabled | bool | `true` |  |
 | collectors.daemon.presets.resourceDetection.env.enabled | bool | `true` |  |
 | collectors.daemon.presets.resourceDetection.k8s_api.enabled | bool | `true` |  |
+| collectors.daemon.presets.temporaryDiskQueue.sizeMiB | int | `200` |  |
 | collectors.daemon.presets.tenantLogs.enabled | bool | `true` |  |
 | collectors.daemon.presets.tenantMetrics.enabled | bool | `true` |  |
 | collectors.daemon.resources | object | `{"limits":{"memory":"512Mi"},"requests":{"cpu":"100m","memory":"256Mi"}}` | The memory limit also sets GOMEMLIMIT (80%) and the `memory_limiter` thresholds. No CPU limit, because throttling delays exports and fills the queues. |
@@ -373,6 +393,7 @@ Design decisions, validation evidence and open work:
 | defaultCRConfig.presets.resourceDetection.env.enabled | bool | `false` |  |
 | defaultCRConfig.presets.resourceDetection.gcp.enabled | bool | `false` |  |
 | defaultCRConfig.presets.resourceDetection.k8s_api.enabled | bool | `false` |  |
+| defaultCRConfig.presets.temporaryDiskQueue | object | `{"sizeMiB":0}` | Puts the queues of the OTLP exporters on disk, in a temporary volume of the pod. `sizeMiB` is the limit per backend and signal; 0 keeps the queues in memory. Ignored with `logsCollection.storeCheckpoints`, see `logsCollection.diskQueueMiB`. |
 | defaultCRConfig.presets.tenantLogs | object | `{"enabled":false}` | Adds the tenant logs pipelines exporting to `tenantDestinations`. |
 | defaultCRConfig.presets.tenantMetrics | object | `{"enabled":false}` | Adds the tenant metrics pipelines exporting to `tenantDestinations`. |
 | defaultCRConfig.priorityClassName | string | `""` | Priority class name for the collector |
