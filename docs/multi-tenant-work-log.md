@@ -1263,11 +1263,12 @@ Assessment (asked by Tom: which approach is better):
 
 ### 2026-12-29 - Counters of dropped data in the platform backend
 
-- Before: the operator lets the collectors serve their metrics on localhost unless the
-  config says otherwise (checked in 0.162.0), and the pod annotation preset leaves
-  collectors out. In a kind cluster the pod address and the `*-collector-monitoring`
-  services refused connections.
-- Now `defaultCRConfig.config` binds them to all addresses, and the new preset
+- Before: nothing scraped the collectors, and after a fresh install their metrics were
+  on localhost only. Cause: the operator's webhook adds the address `0.0.0.0`, but it
+  does not run yet when Helm creates the collectors, and its failure is ignored. A
+  later change of the collector adds the address. Both cases reproduced in kind by
+  creating a collector (server-side dry run) with and without the operator.
+- Now `defaultCRConfig.config` sets the address, and the new preset
   `prometheus.collectors` of the `daemon` scrapes the collectors on its own node.
   Scraping instead of pushing (OTLP reader), because it needs no second path past the
   tenant routing and shows with `up` when a collector does not answer.
