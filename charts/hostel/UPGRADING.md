@@ -3,6 +3,19 @@
 This file was modified for hostel. The sections with versions below come from the
 upstream opentelemetry-kube-stack chart (see NOTICE).
 
+## hostel: one role per collector
+
+- The shared ClusterRole `<release>-collector` is replaced by one role per collector and
+  target allocator, with only the permissions its config needs. Bindings of your own to
+  the old role stop working.
+- Add rules to `clusterRole.rules` for components that the chart does not know (see
+  "Permissions" in the README), for example the Kubernetes resolver of the
+  `loadbalancing` exporter, or receivers inside a `receiver_creator`.
+- The target allocator can no longer read Secrets, which monitors with credentials from
+  a Secret need.
+- The rules fit the default Collector image. Older images may need more, for example
+  `replicasets` for `k8s.deployment.name`.
+
 ## hostel: no more collector pod on other data
 
 - The collector's own `k8s.pod.name`, `k8s.pod.ip` and `k8s.namespace.name` are no

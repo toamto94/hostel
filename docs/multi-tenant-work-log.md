@@ -443,7 +443,8 @@ Weaknesses, in priority order:
    per-tenant rate or cardinality limits.
 5. Security: `k8s_attributes` does not overwrite a `k8s.namespace.name` set by
    OTLP senders (fixed on 2026-12-28); upstream collector ClusterRole
-   reads Secrets; kubelet scrapes use `insecure_skip_verify`.
+   reads Secrets; kubelet scrapes use `insecure_skip_verify` (both reviewed on
+   2026-12-29, see session history).
 6. Small items: duplicate named groups across regex alternatives (see "Resume
    here"); no user-facing getting-started documentation.
 
@@ -1135,6 +1136,15 @@ Assessment (asked by Tom: which approach is better):
 - Validated: render tests and the routing tests with the real 0.167.0 Collector.
   Not run in a cluster.
 
+### 2026-12-29 - Logo
+
+- hostel has its own logo (Tom approved it): an "h" that is also a bunk bed with two
+  guests. Files are in `docs/logo`; the lettering is Nunito ExtraBold as outlines.
+- The chart icon was the OpenTelemetry logo, and Apache-2.0 grants no trademark
+  rights. `Chart.yaml` now points to `docs/logo/hostel-icon.png` on `main`, and
+  `hack/sync-upstream.sh` keeps that icon.
+- No trademark search was done.
+
 ### 2026-12-29 - License
 
 - Tom chose Apache-2.0 for the whole repository, the license of the upstream chart
@@ -1146,3 +1156,49 @@ Assessment (asked by Tom: which approach is better):
   requires. `hack/sync-upstream.sh` keeps that comment in `Chart.yaml`.
 - Validated: rendered manifests are unchanged, `helm lint`, render and routing tests,
   and both files are in the output of `helm package`.
+
+### 2026-12-29 - Installation and operations guide
+
+- Added `docs/operations.md`: install, upgrade, uninstall, add and remove tenants,
+  find missing data. Settings stay in the chart README; the guide links to them.
+- Removing a tenant whose namespace stays: a destination with the `nop` exporter.
+  Narrowing the selector instead would send the data to the platform backends.
+- Checked in a kind cluster (Kubernetes 1.37.0, Helm 3.19): install, uninstall and
+  reinstall, the diagnosis commands, the `nop` destination, a login header from a
+  Secret, tolerations for control plane nodes, the error messages for a wrong host,
+  a wrong path and a missing header, and a namespace that misses the pattern.
+  Not checked: Pod Security Standards, the 5 minute retry limit, backends with a login.
+- Found: the collectors serve their own metrics on localhost only, so the
+  `*-collector-monitoring` services lead nowhere and nothing collects the counters
+  of dropped data. Alerts on them need a chart change.
+
+### 2026-12-29 - Own role for every service account
+
+- Before: one ClusterRole from the upstream chart, shared by all collectors and the
+  target allocator. It could read all Secrets, change every Lease in the cluster
+  (including those of the nodes and the control plane) and, before Kubernetes 1.33,
+  use `nodes/proxy`, which also allows running commands in pods.
+- Now `templates/_rbac.tpl` derives the rules from the final config of each collector.
+  Only components that a pipeline or the service uses count. Deriving them from the
+  presets, as upstream does, would miss components that users configure themselves.
+- The leader election lease moved to a Role in its namespace, limited by name.
+- The bindings have new names, because Kubernetes does not allow changing the role of an
+  existing binding. The upgrade from the old chart worked in kind.
+- Conditions come from the source of the 0.167.0 components. The API server's audit log
+  in a kind cluster showed that the collectors use nothing else.
+- Target allocator and Secrets: it watches Secrets of its own namespace, but hands their
+  content out only over mTLS, which the chart does not set up. The namespace also holds
+  the webhook key and the Helm release with all values. So no access; the price is a
+  repeated "forbidden" error in its log and up to 15 s more at start. The operator also
+  prints warnings about missing rules, partly also with the old role.
+- Kubelet certificates: new `presets.kubeletTLS`, for the kubelet and cAdvisor scrapes
+  and `kubelet_stats`. The default still accepts any certificate, because kubeadm and
+  kind create self-signed ones and the metrics would be lost. The risk is limited: the
+  token goes to the collector's own node, not over the network. Going through the API
+  server instead would need `nodes/proxy`.
+- Not changed: roles of the operator, kube-state-metrics and OpAMP bridge.
+- Validated: render and routing tests; end-to-end tests in a kind cluster (Kubernetes
+  1.37.0); by hand `kubeletMetrics` and `clusterMetrics`, and kubelet verification with
+  `serverTLSBootstrap` and approved certificates (all targets up), and with a wrong CA
+  (`x509: certificate signed by unknown authority`). Not tested: managed clusters,
+  OpenShift, Kubernetes before 1.33, `k8s_observer`.

@@ -598,6 +598,15 @@ collector config unchanged when neither is enabled.
 {{- end }}
 
 {{/*
+TLS settings of all kubelet connections, from `presets.kubeletTLS`.
+*/}}
+{{- define "opentelemetry-kube-stack.collector.kubeletTLS" -}}
+{{- $tls := dig "presets" "kubeletTLS" dict . | default dict }}
+ca_file: {{ $tls.caFile | default "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt" }}
+insecure_skip_verify: {{ dig "insecureSkipVerify" true $tls }}
+{{- end }}
+
+{{/*
 Kubelet's own /metrics endpoint on the local node (e.g. kubelet_volume_stats_*).
 The cAdvisor preset scrapes the same instance and therefore needs another job
 name: Prometheus-compatible backends keep one `target_info` per job and instance.
@@ -617,8 +626,7 @@ receivers:
             type: Bearer
             credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
           tls_config:
-            ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
-            insecure_skip_verify: true
+            {{- include "opentelemetry-kube-stack.collector.kubeletTLS" . | nindent 12 }}
           static_configs:
             - targets:
                 - ${env:OTEL_K8S_NODE_IP}:{{ dig "port" 10250 $cfg }}

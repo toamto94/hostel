@@ -310,5 +310,6 @@ spec:
   configmaps:
   {{- toYaml . | nindent 4 }}
   {{- end }}
+{{ include "opentelemetry-kube-stack.collector.rbac" (dict "root" $ "merged" $merged "fullname" $fullname) }}
   {{- end }}
 {{- end }}

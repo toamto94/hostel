@@ -282,3 +282,16 @@ def test_platform_monitors_ignore_tenants(verify):
         kubectl("apply", "-f", "-", stdin=yaml.safe_dump(binding))
         for namespace in (PLATFORM, HOSTILE):
             kubectl("-n", namespace, "delete", "servicemonitor,service,pod", "monitored", "--ignore-not-found", "--wait=false")
+
+
+def test_collectors_have_the_permissions_they_need_and_no_more():
+    accounts = ["hostel-daemon-collector", "hostel-logs-collector", "hostel-daemon-targetallocator"]
+    for account in accounts:
+        user = f"--as=system:serviceaccount:hostel:{account}"
+        for request in (["get", "secrets"], ["get", "nodes", "--subresource=proxy"], ["update", "leases", "-n", "kube-system"], ["delete", "leases", "-n", "hostel"]):
+            answer = subprocess.run(["kubectl", "--context", "kind-hostel", "auth", "can-i", *request, user], capture_output=True, text=True)
+            assert answer.stdout.strip() == "no", (account, request, answer.stderr)
+    for pod in pods("-n", "hostel", "-l", "app.kubernetes.io/component=opentelemetry-collector"):
+        name = pod["metadata"]["name"]
+        denied = [line for line in kubectl("-n", "hostel", "logs", name).splitlines() if "forbidden" in line.lower()]
+        assert not denied, (name, denied[:3])
