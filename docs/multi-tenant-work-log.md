@@ -446,7 +446,8 @@ Weaknesses, in priority order:
    per-tenant rate or cardinality limits.
 5. Security: `k8s_attributes` does not overwrite a `k8s.namespace.name` set by
    OTLP senders (fixed on 2026-12-28); upstream collector ClusterRole
-   reads Secrets; kubelet scrapes use `insecure_skip_verify`.
+   reads Secrets; kubelet scrapes use `insecure_skip_verify` (both reviewed on
+   2026-12-29, see session history).
 6. Small items: duplicate named groups across regex alternatives (see "Resume
    here"); no user-facing getting-started documentation.
 
@@ -1059,6 +1060,43 @@ Assessment (asked by Tom: which approach is better):
   `kubelet` job was seen; probably because the kubelet and cAdvisor receivers share
   job and instance and so write the same series. Not fixed.
 
+### 2026-12-29 - On-disk queue for container logs
+
+- Decision (Tom): build it into the chart. On by default, 1000 MiB per backend.
+- One value, `logsCollection.diskQueueMiB`. The chart sets the queue, because exporter
+  values are shared with the daemon, which has no directory on the host and does not
+  run as root. Only OTLP exporters: others may have no `sending_queue` (not tested).
+- Settings of the exporter win. If it sets `queue_size` or `sizer`, the chart sets
+  neither, because a number of requests would be read as bytes. For the same reason
+  `batch.sizer` becomes `items`: the batch would inherit `bytes`.
+- `max_elapsed_time: 1h`: the default of 5 minutes drops the up to 10 requests being
+  sent every 5 minutes of an outage. No limit would let requests that a backend always
+  refuses with a retryable status block the queue forever.
+- `fsync`: the collector does not start with a damaged queue file (reproduced by
+  overwriting one). `recreate` of `file_storage` did not help, because bbolt panics in
+  its own goroutine. No measurable cost, because each write holds a whole batch.
+  The read offsets have the same risk, without `fsync`; unchanged.
+- Compaction on rebound: without it the file keeps its largest size.
+- Overload test as in "Resource hardening", with two tenants on the dead backend, one
+  run each. The last three rows are from the trial before the chart change: no `fsync`,
+  unlimited retries, and only the dead backend had a queue on disk.
+
+  | Config | Peak memory | Peak disk | Healthy backend: median / max delay | Waiting lines lost |
+  | --- | --- | --- | --- | --- |
+  | memory (before) | 399 MiB | 0 | 35.5 s / 63 s | none |
+  | rendered chart | 263 MiB | 787 MiB | 1.1 s / 20.6 s | none |
+  | collector killed after 20 s | 185 MiB | 785 MiB | 1.0 s / 15.8 s | none; 1 line of the healthy backend, whose queue was in memory |
+  | limit of 200 MB | 135 MiB | 215 MiB | 0.9 s / 12.1 s | about 74% |
+  | disk full (200 MB volume) | 302 to 321 MiB | 200 MB | 1.1 s / 25 s | 76% and 99% (two runs) |
+
+  With a full disk the exporter also sent empty requests without a tenant header. No
+  request had data under the wrong tenant in any run.
+- Validated: render and routing tests, and the end-to-end tests in a kind cluster. There,
+  the dev Loki was stopped for 65 s and all log collectors were force-deleted
+  meanwhile. Afterwards it had all 13 lines of each of the four tenant pods.
+- Not tested: a real node crash, outages longer than a minute, slow or network disks,
+  `otlp_grpc`.
+
 ### 2026-12-29 - Separate job name for cAdvisor
 
 - The `cadvisor` preset now scrapes with job `cadvisor` instead of `kubelet`, a
@@ -1128,6 +1166,15 @@ Assessment (asked by Tom: which approach is better):
 - Validated: routing tests with the real 0.167.0 Collector, which fail on the old
   chart, and the end-to-end tests in a kind cluster.
 
+### 2026-12-29 - Logo
+
+- hostel has its own logo (Tom approved it): an "h" that is also a bunk bed with two
+  guests. Files are in `docs/logo`; the lettering is Nunito ExtraBold as outlines.
+- The chart icon was the OpenTelemetry logo, and Apache-2.0 grants no trademark
+  rights. `Chart.yaml` now points to `docs/logo/hostel-icon.png` on `main`, and
+  `hack/sync-upstream.sh` keeps that icon.
+- No trademark search was done.
+
 ### 2026-12-29 - License
 
 - Tom chose Apache-2.0 for the whole repository, the license of the upstream chart
@@ -1155,39 +1202,33 @@ Assessment (asked by Tom: which approach is better):
   `*-collector-monitoring` services lead nowhere and nothing collects the counters
   of dropped data. Alerts on them need a chart change.
 
-### 2026-12-29 - On-disk queue for container logs
+### 2026-12-29 - Own role for every service account
 
-- Decision (Tom): build it into the chart. On by default, 1000 MiB per backend.
-- One value, `logsCollection.diskQueueMiB`. The chart sets the queue, because exporter
-  values are shared with the daemon, which has no directory on the host and does not
-  run as root. Only OTLP exporters: others may have no `sending_queue` (not tested).
-- Settings of the exporter win. If it sets `queue_size` or `sizer`, the chart sets
-  neither, because a number of requests would be read as bytes. For the same reason
-  `batch.sizer` becomes `items`: the batch would inherit `bytes`.
-- `max_elapsed_time: 1h`: the default of 5 minutes drops the up to 10 requests being
-  sent every 5 minutes of an outage. No limit would let requests that a backend always
-  refuses with a retryable status block the queue forever.
-- `fsync`: the collector does not start with a damaged queue file (reproduced by
-  overwriting one). `recreate` of `file_storage` did not help, because bbolt panics in
-  its own goroutine. No measurable cost, because each write holds a whole batch.
-  The read offsets have the same risk, without `fsync`; unchanged.
-- Compaction on rebound: without it the file keeps its largest size.
-- Overload test as in "Resource hardening", with two tenants on the dead backend, one
-  run each. The last three rows are from the trial before the chart change: no `fsync`,
-  unlimited retries, and only the dead backend had a queue on disk.
-
-  | Config | Peak memory | Peak disk | Healthy backend: median / max delay | Waiting lines lost |
-  | --- | --- | --- | --- | --- |
-  | memory (before) | 399 MiB | 0 | 35.5 s / 63 s | none |
-  | rendered chart | 263 MiB | 787 MiB | 1.1 s / 20.6 s | none |
-  | collector killed after 20 s | 185 MiB | 785 MiB | 1.0 s / 15.8 s | none; 1 line of the healthy backend, whose queue was in memory |
-  | limit of 200 MB | 135 MiB | 215 MiB | 0.9 s / 12.1 s | about 74% |
-  | disk full (200 MB volume) | 302 to 321 MiB | 200 MB | 1.1 s / 25 s | 76% and 99% (two runs) |
-
-  With a full disk the exporter also sent empty requests without a tenant header. No
-  request had data under the wrong tenant in any run.
-- Validated: render and routing tests, and the end-to-end tests in a kind cluster. There,
-  the dev Loki was stopped for 65 s and all log collectors were force-deleted
-  meanwhile. Afterwards it had all 13 lines of each of the four tenant pods.
-- Not tested: a real node crash, outages longer than a minute, slow or network disks,
-  `otlp_grpc`.
+- Before: one ClusterRole from the upstream chart, shared by all collectors and the
+  target allocator. It could read all Secrets, change every Lease in the cluster
+  (including those of the nodes and the control plane) and, before Kubernetes 1.33,
+  use `nodes/proxy`, which also allows running commands in pods.
+- Now `templates/_rbac.tpl` derives the rules from the final config of each collector.
+  Only components that a pipeline or the service uses count. Deriving them from the
+  presets, as upstream does, would miss components that users configure themselves.
+- The leader election lease moved to a Role in its namespace, limited by name.
+- The bindings have new names, because Kubernetes does not allow changing the role of an
+  existing binding. The upgrade from the old chart worked in kind.
+- Conditions come from the source of the 0.167.0 components. The API server's audit log
+  in a kind cluster showed that the collectors use nothing else.
+- Target allocator and Secrets: it watches Secrets of its own namespace, but hands their
+  content out only over mTLS, which the chart does not set up. The namespace also holds
+  the webhook key and the Helm release with all values. So no access; the price is a
+  repeated "forbidden" error in its log and up to 15 s more at start. The operator also
+  prints warnings about missing rules, partly also with the old role.
+- Kubelet certificates: new `presets.kubeletTLS`, for the kubelet and cAdvisor scrapes
+  and `kubelet_stats`. The default still accepts any certificate, because kubeadm and
+  kind create self-signed ones and the metrics would be lost. The risk is limited: the
+  token goes to the collector's own node, not over the network. Going through the API
+  server instead would need `nodes/proxy`.
+- Not changed: roles of the operator, kube-state-metrics and OpAMP bridge.
+- Validated: render and routing tests; end-to-end tests in a kind cluster (Kubernetes
+  1.37.0); by hand `kubeletMetrics` and `clusterMetrics`, and kubelet verification with
+  `serverTLSBootstrap` and approved certificates (all targets up), and with a wrong CA
+  (`x509: certificate signed by unknown authority`). Not tested: managed clusters,
+  OpenShift, Kubernetes before 1.33, `k8s_observer`.

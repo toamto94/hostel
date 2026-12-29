@@ -33,7 +33,9 @@ Instructions for AI coding agents (and humans) working on this repository.
 
 - `charts/hostel`: fork of upstream `opentelemetry-kube-stack`
   (upstream version in `Chart.yaml` annotations).
-- Fork logic lives in `templates/_multitenant.tpl`; upstream files carry only
+- Fork logic lives in `templates/_multitenant.tpl` and `templates/_rbac.tpl` (roles
+  of the collectors; extend it when a new component uses the Kubernetes API);
+  upstream files carry only
   call sites (`templates/_config.tpl`, `templates/collector.yaml`). Keep the
   internal `opentelemetry-kube-stack.*` template names.
 - License: Apache-2.0. An upstream file you change for the first time needs the
