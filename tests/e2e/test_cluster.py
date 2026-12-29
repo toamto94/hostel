@@ -174,3 +174,72 @@ def test_pods_cannot_pose_as_another_tenant(verify):
     finally:
         for namespace, pod_name in ((HOSTILE, "hostile"), ("shared-tools", "hostile-host")):
             kubectl("-n", namespace, "delete", "pod", pod_name, "--ignore-not-found", "--wait=false")
+
+
+PLATFORM = "shared-tools"
+POLICY_BINDING = "validatingadmissionpolicybinding/hostel-platform-monitors"
+
+
+def monitored_app(namespace):
+    """A pod without scrape annotations, its Service, and a ServiceMonitor with the platform label."""
+    name, labels = "monitored", {"app": "monitored"}
+    metric = f'# TYPE hostel_probe_monitored gauge\nhostel_probe_monitored{{probe_ns="{namespace}"}} 1\n'
+    app = [
+        {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "namespace": namespace, "labels": labels},
+         "spec": {"terminationGracePeriodSeconds": 1, "containers": [
+             {"name": "app", "image": "busybox:1.38.0", "env": [{"name": "METRIC", "value": metric}],
+              "command": ["sh", "-c", 'mkdir /tmp/www; printf "%s" "$METRIC" > /tmp/www/metrics.txt; exec httpd -f -p 8080 -h /tmp/www']}]}},
+        {"apiVersion": "v1", "kind": "Service", "metadata": {"name": name, "namespace": namespace, "labels": labels},
+         "spec": {"selector": labels, "ports": [{"name": "metrics", "port": 8080}]}},
+    ]
+    monitor = {
+        "apiVersion": "monitoring.coreos.com/v1", "kind": "ServiceMonitor",
+        "metadata": {"name": name, "namespace": namespace, "labels": {"hostel.io/scrape": "platform"}},
+        "spec": {"selector": {"matchLabels": labels}, "endpoints": [{"port": "metrics", "path": "/metrics.txt", "interval": "10s"}]},
+    }
+    return app, monitor
+
+
+def test_platform_monitors_ignore_tenants(verify):
+    """A labelled ServiceMonitor works in platform namespaces only, even without the admission policy."""
+    binding = json.loads(kubectl("get", POLICY_BINDING, "-o", "json"))
+    binding["metadata"] = {k: binding["metadata"][k] for k in ("name", "labels", "annotations")}
+    platform_app, platform_monitor = monitored_app(PLATFORM)
+    tenant_app, tenant_monitor = monitored_app(HOSTILE)
+    query = "count by (probe_ns) (last_over_time(hostel_probe_monitored[$window]))"
+
+    def create_tenant_monitor():
+        """Returns the error, or "" if the monitor was created."""
+        try:
+            kubectl("create", "-f", "-", stdin=yaml.safe_dump(tenant_monitor))
+        except subprocess.CalledProcessError as error:
+            return error.stderr
+        return ""
+
+    try:
+        kubectl("apply", "-f", "-", stdin=yaml.safe_dump_all(platform_app + tenant_app))
+        assert "reserved for platform namespaces" in create_tenant_monitor()
+
+        # As if the monitor were older than the policy.
+        kubectl("delete", POLICY_BINDING)
+        deadline = time.monotonic() + 60
+        while error := create_tenant_monitor():
+            assert "reserved for platform namespaces" in error and time.monotonic() < deadline, error
+            time.sleep(1)
+        kubectl("apply", "-f", "-", stdin=yaml.safe_dump(platform_monitor))
+
+        deadline = time.monotonic() + 180
+        while verify.namespaces("mimir", "prod", "platform", "probe_ns", query) != {PLATFORM}:
+            assert time.monotonic() < deadline, "no data from the platform ServiceMonitor"
+            time.sleep(5)
+        time.sleep(45)  # at least one more scrape and target refresh for the tenant's monitor
+        found = {(env, org): verify.namespaces("mimir", env, org, "probe_ns", query) for env in ("dev", "prod") for org in verify.ORGS}
+        assert {k: v for k, v in found.items() if v} == {("prod", "platform"): {PLATFORM}}
+
+        # With the policy back, the tenant can still remove the label.
+        kubectl("create", "-f", "-", stdin=yaml.safe_dump(binding))
+        kubectl("-n", HOSTILE, "label", "servicemonitor", "monitored", "hostel.io/scrape-")
+    finally:
+        kubectl("apply", "-f", "-", stdin=yaml.safe_dump(binding))
+        for namespace in (PLATFORM, HOSTILE):
+            kubectl("-n", namespace, "delete", "servicemonitor,service,pod", "monitored", "--ignore-not-found", "--wait=false")
