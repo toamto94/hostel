@@ -11,8 +11,8 @@ The goal is an out-of-the-box Kubernetes logs and metrics pipeline: collect raw
 telemetry, enrich it with trusted tenant identity, process it, and export it to
 the correct tenant backend.
 
-See [the implementation work log](docs/multi-tenant-work-log.md) for current
-status, decisions, open questions, and the exact point to resume after a break.
+Design, decisions and open questions: [design](docs/design.md) and
+[work log](docs/work-log/README.md), with one file per change.
 Usage, quick start and current status: [chart README](charts/hostel/README.md).
 Installing, adding and removing tenants, troubleshooting:
 [Install and operate hostel](docs/operations.md).

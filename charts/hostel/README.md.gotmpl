@@ -273,11 +273,11 @@ collector logs `failed to verify certificate`.
   `opentelemetry-operator.admissionWebhooks.certManager.enabled: true` instead.
 - Requires the contrib Collector image, version 0.164 or later
   (`partitioning` processor).
-- Header and metadata templates cannot change case.
 - Tenant attribution of scraped metrics relies on the `namespace` label.
 
 Design decisions, validation evidence and open work:
-[docs/multi-tenant-work-log.md](https://github.com/toamto94/hostel/blob/main/docs/multi-tenant-work-log.md).
+[docs/design.md](https://github.com/toamto94/hostel/blob/main/docs/design.md) and
+[docs/work-log](https://github.com/toamto94/hostel/tree/main/docs/work-log).
 
 {{ template "chart.requirementsSection" . }}
 

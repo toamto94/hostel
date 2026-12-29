@@ -259,7 +259,7 @@ def check_delivery(collector, backend, expected, repeated=False):
     # Exactly once each: a leak or a duplicate shows up as an extra entry.
     assert actual == sorted((name, route) for name, route in expected.items() if route)
     for name, route, keys in backend.received:
-        # Forged `mt.*` attributes are passed on to the platform backend (see the work log).
+        # Forged `mt.*` attributes are passed on to the platform backend (see docs/design.md).
         assert route == PLATFORM or not [k for k in keys if k.startswith("mt.")], f"{name} exports internal attributes"
 
 
