@@ -121,6 +121,17 @@ def test_go_memory_limit_follows_the_container_limit(tmp_path, daemon, expected)
 MONITORS = {"platformMonitors": {"enabled": True}}
 
 
+def test_collectors_metrics_are_scraped_from_the_same_node(rendered):
+    for spec in rendered.values():
+        reader, = spec["config"]["service"]["telemetry"]["metrics"]["readers"]
+        assert reader["pull"]["exporter"]["prometheus"] == {"host": "0.0.0.0", "port": 8888}
+    assert "prometheus/collectors" not in rendered["t-logs"]["config"]["receivers"]
+    job, = rendered["t-daemon"]["config"]["receivers"]["prometheus/collectors"]["config"]["scrape_configs"]
+    discovery, = job["kubernetes_sd_configs"]
+    assert discovery["namespaces"] == {"names": ["obs"]}
+    assert discovery["selectors"][0]["field"] == "spec.nodeName=${env:OTEL_K8S_NODE_NAME}"
+
+
 def documents(result, kind):
     assert result.returncode == 0, result.stderr
     return [d for d in yaml.safe_load_all(result.stdout) if d and d["kind"] == kind]

@@ -172,6 +172,18 @@ The `metrics` and `logs` pipelines, which only print a summary with the `debug`
 exporter, are left out when a platform or tenant path replaces them. Give such a
 pipeline another exporter to keep it.
 
+### Alerts for lost data
+
+The `daemon` collector scrapes the metrics of all collectors on its node (job
+`hostel-collector`) and sends them to `platformExporters.metrics`, including the
+counters of dropped data. Example alerts:
+[docs/alerts.yaml](https://github.com/toamto94/hostel/blob/main/docs/alerts.yaml).
+
+For this, every pod in the cluster can read the collectors' metrics on port 8888
+without a login. They contain counters and the names of your destinations, but no
+collected data. Use a NetworkPolicy if tenants must not see them. To switch the scrape
+off, set `collectors.daemon.presets.prometheus.collectors.enabled: false`.
+
 ## Permissions
 
 Each collector and the target allocator has its own ClusterRole. The chart derives
@@ -262,6 +274,7 @@ Design decisions, validation evidence and open work:
 | collectors.daemon.presets.platformLogs.enabled | bool | `true` |  |
 | collectors.daemon.presets.platformMetrics.enabled | bool | `true` |  |
 | collectors.daemon.presets.prometheus.cadvisor.enabled | bool | `true` |  |
+| collectors.daemon.presets.prometheus.collectors.enabled | bool | `true` |  |
 | collectors.daemon.presets.prometheus.kubeStateMetrics.enabled | bool | `true` |  |
 | collectors.daemon.presets.prometheus.kubelet.enabled | bool | `true` |  |
 | collectors.daemon.presets.prometheus.nodeExporter.enabled | bool | `true` |  |
@@ -286,7 +299,7 @@ Design decisions, validation evidence and open work:
 | defaultCRConfig.autoscaler | object | `{}` | Autoscaler configuration for the collector |
 | defaultCRConfig.clusterRoleBinding | object | `{"clusterRoleName":"","enabled":true}` | Configuration for cluster role binding |
 | defaultCRConfig.command | list | `[]` | Command to override the collector's entrypoint |
-| defaultCRConfig.config | object | `{}` | Configuration options for the collector |
+| defaultCRConfig.config | object | the collector's own metrics on port 8888 of the pod | Configuration options for the collector |
 | defaultCRConfig.configmaps | list | `[]` | Config maps for the collector |
 | defaultCRConfig.daemonSetUpdateStrategy | object | `{}` | Update strategy for the DaemonSet collector |
 | defaultCRConfig.deploymentUpdateStrategy | object | `{}` | Update strategy for the Deployment collector |
@@ -342,6 +355,7 @@ Design decisions, validation evidence and open work:
 | defaultCRConfig.presets.prometheus.cadvisor.port | int | `10250` | Port where the kubelet HTTPS endpoint serves /metrics/cadvisor. |
 | defaultCRConfig.presets.prometheus.cadvisor.scrapeInterval | string | `"30s"` | Scrape interval, as a duration string accepted by Prometheus (e.g. "30s", "1m"). |
 | defaultCRConfig.presets.prometheus.cadvisor.scrapeTimeout | string | `"10s"` | Scrape timeout, as a duration string accepted by Prometheus. |
+| defaultCRConfig.presets.prometheus.collectors | object | `{"enabled":false,"scrapeInterval":"30s","scrapeTimeout":"10s"}` | Scrapes the collectors' own metrics, such as the counters of dropped data, from the collectors on the same node. Enable it on one DaemonSet only. |
 | defaultCRConfig.presets.prometheus.kubeStateMetrics | object | `{"enabled":false,"labelSelector":"","namespace":"","portName":"http","scrapeInterval":"30s","scrapeTimeout":"10s"}` | Scrapes kube-state-metrics from the collector on its node only. Empty `namespace` and `labelSelector` target the kube-state-metrics installed by this chart. |
 | defaultCRConfig.presets.prometheus.kubelet | object | `{"enabled":false,"port":10250,"scrapeInterval":"30s","scrapeTimeout":"10s"}` | Scrapes the local kubelet's own `/metrics` (e.g. `kubelet_volume_stats_*`). |
 | defaultCRConfig.presets.prometheus.nodeExporter | object | `{"enabled":false,"port":9100,"scrapeInterval":"30s","scrapeTimeout":"10s"}` | Scrapes a Prometheus Node Exporter on the local node via a static_config targeting `${OTEL_K8S_NODE_IP}:<port>`. Adds a `prometheus/node_exporter` receiver. |

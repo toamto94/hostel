@@ -755,13 +755,13 @@ Inbound `mt.*` attributes are discarded and the attributes are removed before ex
 
 {{/*
 Applies the fork's node-local Prometheus presets (`presets.prometheus.kubelet`,
-`presets.prometheus.kubeStateMetrics`) on top of the upstream ones. Returns the
-collector config unchanged when neither is enabled.
+`presets.prometheus.kubeStateMetrics`, `presets.prometheus.collectors`) on top of the
+upstream ones. Returns the collector config unchanged when none is enabled.
 */}}
 {{- define "opentelemetry-kube-stack.collector.applyMultiTenantPrometheusPresets" -}}
 {{- $collector := .collector }}
 {{- $prom := dig "presets" "prometheus" (dict) $collector }}
-{{- range $preset := list "kubelet" "kubeStateMetrics" }}
+{{- range $preset := list "kubelet" "kubeStateMetrics" "collectors" }}
 {{- if and (dig $preset "enabled" false $prom) (ne ($collector.mode | default "deployment") "daemonset") }}
 {{- fail (printf "collector %q: presets.prometheus.%s requires `mode: daemonset`" ($collector.suffix | default "unnamed") $preset) }}
 {{- end }}
@@ -774,6 +774,10 @@ collector config unchanged when neither is enabled.
 {{- $_ := set $ksm "namespace" ($ksm.namespace | default .kubeStateMetricsNamespace) }}
 {{- $_ := set $ksm "labelSelector" ($ksm.labelSelector | default (printf "app.kubernetes.io/name=kube-state-metrics,app.kubernetes.io/instance=%s" .Release.Name)) }}
 {{- $_ := set $collector "config" (include "opentelemetry-kube-stack.collector.applyPrometheusScrapeConfig" (dict "collector" $collector "configTemplate" "opentelemetry-kube-stack.collector.prometheusKubeStateMetricsConfig" "receiverName" "prometheus/kube_state_metrics") | fromYaml) }}
+{{- end }}
+{{- if (dig "collectors" "enabled" false $prom) }}
+{{- $_ := set $prom.collectors "namespace" .namespace }}
+{{- $_ := set $collector "config" (include "opentelemetry-kube-stack.collector.applyPrometheusScrapeConfig" (dict "collector" $collector "configTemplate" "opentelemetry-kube-stack.collector.prometheusCollectorsConfig" "receiverName" "prometheus/collectors") | fromYaml) }}
 {{- end }}
 {{- $collector.config | toYaml }}
 {{- end }}
@@ -851,6 +855,49 @@ receivers:
             - source_labels: [__meta_kubernetes_pod_phase]
               regex: Running
               action: keep
+{{- end }}
+
+{{/*
+The own metrics of the collectors on the local node. They contain the only counters of
+dropped data. The operator names the port `metrics` and labels the pods.
+*/}}
+{{- define "opentelemetry-kube-stack.collector.prometheusCollectorsConfig" -}}
+{{- $cfg := dig "presets" "prometheus" "collectors" (dict) . }}
+receivers:
+  prometheus/collectors:
+    config:
+      scrape_configs:
+        - job_name: hostel-collector
+          scrape_interval: {{ dig "scrapeInterval" "30s" $cfg }}
+          scrape_timeout: {{ dig "scrapeTimeout" "10s" $cfg }}
+          kubernetes_sd_configs:
+            - role: pod
+              namespaces:
+                names:
+                  - {{ $cfg.namespace | quote }}
+              selectors:
+                - role: pod
+                  field: "spec.nodeName=${env:OTEL_K8S_NODE_NAME}"
+                  label: "app.kubernetes.io/component=opentelemetry-collector,app.kubernetes.io/managed-by=opentelemetry-operator"
+          relabel_configs:
+            - source_labels: [__meta_kubernetes_pod_container_port_name]
+              regex: metrics
+              action: keep
+            - source_labels: [__meta_kubernetes_pod_phase]
+              regex: Running
+              action: keep
+            - source_labels: [__meta_kubernetes_namespace]
+              target_label: namespace
+            - source_labels: [__meta_kubernetes_pod_name]
+              target_label: pod
+            - source_labels: [__meta_kubernetes_pod_node_name]
+              target_label: node
+          metric_relabel_configs:
+            # Its random `service_instance_id` would replace `instance` and start new series
+            # after every restart.
+            - source_labels: [__name__]
+              regex: target_info
+              action: drop
 {{- end }}
 
 {{/*

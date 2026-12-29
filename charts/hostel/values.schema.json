@@ -1722,6 +1722,16 @@
                     "scrapeInterval": {"type": "string"},
                     "scrapeTimeout": {"type": "string"}
                   }
+                },
+                "collectors": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Scrapes the own metrics of all collectors on the same node. Adds a `prometheus/collectors` receiver. Requires `mode: daemonset`.",
+                  "properties": {
+                    "enabled": {"type": "boolean"},
+                    "scrapeInterval": {"type": "string"},
+                    "scrapeTimeout": {"type": "string"}
+                  }
                 }
               }
             },
