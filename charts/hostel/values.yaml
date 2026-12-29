@@ -410,6 +410,8 @@ defaultCRConfig:
   #   denyNamespaces:
   #     - namespace-3
   #     - namespace-4
+  #   # Ignore monitors that read files of the collector, such as its service account token
+  #   denyFSAccessThroughSMs: true
   # # mTLS between the collector and the target allocator, requires cert-manager
   # mtls:
   #   enabled: true
