@@ -1128,6 +1128,18 @@ Assessment (asked by Tom: which approach is better):
 - Validated: routing tests with the real 0.167.0 Collector, which fail on the old
   chart, and the end-to-end tests in a kind cluster.
 
+### 2026-12-29 - License
+
+- Tom chose Apache-2.0 for the whole repository, the license of the upstream chart
+  and of all bundled charts and CRDs (checked in their repositories).
+- `LICENSE` and `NOTICE` are in the repository root and in `charts/hostel`, so the
+  packaged chart contains them too. `NOTICE` includes the Prometheus Operator's
+  notice, because its CRDs are bundled; the other upstream repositories have none.
+- The upstream files changed so far say so at the top, as section 4(b) of the license
+  requires. `hack/sync-upstream.sh` keeps that comment in `Chart.yaml`.
+- Validated: rendered manifests are unchanged, `helm lint`, render and routing tests,
+  and both files are in the output of `helm package`.
+
 ### 2026-12-29 - On-disk queue for container logs
 
 - Decision (Tom): build it into the chart. On by default, 1000 MiB per backend.
@@ -1146,13 +1158,14 @@ Assessment (asked by Tom: which approach is better):
   The read offsets have the same risk, without `fsync`; unchanged.
 - Compaction on rebound: without it the file keeps its largest size.
 - Overload test as in "Resource hardening", with two tenants on the dead backend, one
-  run each:
+  run each. The last three rows are from the trial before the chart change: no `fsync`,
+  unlimited retries, and only the dead backend had a queue on disk.
 
   | Config | Peak memory | Peak disk | Healthy backend: median / max delay | Waiting lines lost |
   | --- | --- | --- | --- | --- |
   | memory (before) | 399 MiB | 0 | 35.5 s / 63 s | none |
   | rendered chart | 263 MiB | 787 MiB | 1.1 s / 20.6 s | none |
-  | same settings by hand, collector killed after 20 s | 185 MiB | 785 MiB | 1.0 s / 15.8 s | none; 1 line of the healthy backend, whose queue was in memory |
+  | collector killed after 20 s | 185 MiB | 785 MiB | 1.0 s / 15.8 s | none; 1 line of the healthy backend, whose queue was in memory |
   | limit of 200 MB | 135 MiB | 215 MiB | 0.9 s / 12.1 s | about 74% |
   | disk full (200 MB volume) | 302 to 321 MiB | 200 MB | 1.1 s / 25 s | 76% and 99% (two runs) |
 
