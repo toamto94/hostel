@@ -82,6 +82,9 @@ helm install hostel hostel/charts/hostel \
 More examples (one destination per environment and datacenter, Kafka topic
 per tenant) are in the comments of `values.yaml`.
 
+Checking the installation, adding and removing tenants, and finding missing data:
+[Install and operate hostel](https://github.com/toamto94/hostel/blob/main/docs/operations.md).
+
 ## Metrics of platform apps
 
 hostel scrapes pods with the annotation `prometheus.io/scrape: "true"`. For

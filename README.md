@@ -8,6 +8,8 @@ the correct tenant backend.
 See [the implementation work log](docs/multi-tenant-work-log.md) for current
 status, decisions, open questions, and the exact point to resume after a break.
 Usage, quick start and current status: [chart README](charts/hostel/README.md).
+Installing, adding and removing tenants, troubleshooting:
+[Install and operate hostel](docs/operations.md).
 Contributors and AI agents: start with [AGENTS.md](AGENTS.md).
 
 The chart lives in `charts/hostel`. It is a fork of the
