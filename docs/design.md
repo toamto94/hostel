@@ -17,7 +17,8 @@ Validated with the real 0.167.0 contrib Collector (see "Local validation recipe"
 a kind cluster (`tests/kind`). Published versions:
 [releases](https://github.com/toamto94/hostel/releases).
 
-Open: monitors written by tenants are not supported (low priority, Tom 2026-12-29). An
+Monitors written by tenants are not scraped, because their author can rewrite every label
+(see [the work log](work-log/2026-12-29-own-scrape-jobs-cannot-choose-a-tenant.md)). An
 optional later step is a controller as dynamic source of `tenantDestinations`, see
 "Generic tenant model".
 
@@ -303,7 +304,8 @@ build):
   `ExtractPatterns(...)["tenant"]` (converter indexing is supported).
 - Namespace source precedence: Kubernetes-attributed resource namespace
   (`k8s.namespace.name`) if it is a tenant namespace, otherwise the
-  data point `namespace` label (KSM, cAdvisor, kubelet). A tenant workload
+  data point `namespace` label (KSM, cAdvisor, kubelet), which only counts for the
+  chart's own jobs and `trustedReceivers`. A tenant workload
   cannot route into another tenant through data point labels.
 - Header name configurable, default `X-Scope-OrgID`.
 - Image: `otel/opentelemetry-collector-contrib:0.167.0` (latest release) for

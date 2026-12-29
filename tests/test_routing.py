@@ -461,6 +461,95 @@ def test_scraped_pod_cannot_claim_another_namespace(rendered, otelcol, backend, 
         target.server_close()
 
 
+@pytest.fixture
+def pages():
+    """HTTP server for scrapes: `server.pages` maps a path to the text of its metrics page."""
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; version=0.0.4")
+            self.end_headers()
+            self.wfile.write(server.pages[self.path].encode())
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.pages = {}
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+def scrape_job(pages, name, namespace, claims, **settings):
+    """Job for one target. The service discovery found it in `namespace`, or found no namespace.
+
+    Its page claims a namespace in the places in `claims`: `target_info` or `label`.
+    """
+    label = f',namespace="{DEV}"' if "label" in claims else ""
+    pages.pages[f"/{name}"] = f'# TYPE m gauge\nm{{marker="{name}"{label}}} 1\n'
+    if "target_info" in claims:
+        pages.pages[f"/{name}"] += f'# TYPE target_info gauge\ntarget_info{{"k8s.namespace.name"="{DEV}"}} 1\n'
+    return {
+        "job_name": name, "metrics_path": f"/{name}", "scrape_interval": "1s", "scrape_timeout": "1s", "honor_labels": True,
+        "static_configs": [{"targets": [f"127.0.0.1:{pages.server_port}"], "labels": {"__meta_kubernetes_namespace": namespace} if namespace else {}}],
+        **settings,
+    }
+
+
+def test_own_scrape_jobs_cannot_choose_a_tenant(otelcol, backend, pages, tmp_path):
+    """Only the namespace of the scraped pod counts, unless the receiver is trusted."""
+    own = tenant("prod-dc1", "id002", "prod/dc1")
+    # name: (namespace of the pod, where its page claims to be in DEV, expected route)
+    cases = {
+        "tenant": (PROD, [], own),
+        "tenant-target-info": (PROD, ["target_info"], own),
+        "tenant-label": (PROD, ["label"], own),
+        "platform": ("kube-system", [], PLATFORM),
+        "platform-target-info": ("kube-system", ["target_info"], PLATFORM),
+        "platform-label": ("kube-system", ["label"], DROPPED),
+        "unknown": (None, [], PLATFORM),
+        "unknown-label": (None, ["label"], DROPPED),
+    }
+    receivers = {
+        "prometheus/own": [scrape_job(pages, name, namespace, claims) for name, (namespace, claims, _) in cases.items()],
+        "prometheus/trusted": [
+            scrape_job(pages, "trusted-label", "kube-system", ["label"]),
+            scrape_job(pages, "trusted-target-info", "kube-system", ["target_info"]),
+        ],
+    }
+    expected = {name: route for name, (_, _, route) in cases.items()}
+    expected |= {"trusted-label": tenant("dev-dc1", "id001", "dev/dc1"), "trusted-target-info": PLATFORM}
+    values = {"collectors": {"daemon": {
+        "presets": {"tenantMetrics": {"trustedReceivers": ["prometheus/trusted"]}},
+        "config": {
+            "receivers": {name: {"config": {"scrape_configs": jobs}} for name, jobs in receivers.items()},
+            "service": {"pipelines": {"metrics": {"receivers": ["otlp", *receivers]}}},
+        },
+    }}}
+    specs = collectors(helm_template(VALUES, values=values, tmp_path=tmp_path))
+    config = runnable_config(specs["t-daemon"]["config"], tmp_path, backend.server_port, keep=list(receivers))
+    config["receivers"]["otlp"]["protocols"] = {"http": {"endpoint": f"127.0.0.1:{free_port()}"}}
+    telemetry = free_port()
+    config["service"]["telemetry"] = {"metrics": {"readers": [
+        {"pull": {"exporter": {"prometheus": {"host": "127.0.0.1", "port": telemetry}}}}
+    ]}}
+    collector = Collector(otelcol, config, tmp_path)
+
+    def dropped():
+        with urllib.request.urlopen(f"http://127.0.0.1:{telemetry}/metrics", timeout=10) as response:
+            pattern = r'^otelcol_processor_filter_datapoints_filtered\S*{[^}]*filter="filter/claimed-namespace-metrics"[^}]*} ([0-9.]+)$'
+            found = re.search(pattern, response.read().decode(), re.M)
+        return found and float(found[1]) >= 4  # both series, at least twice
+
+    try:
+        collector.wait(dropped)
+        check_delivery(collector, backend, expected, repeated=True)
+    finally:
+        collector.stop()
+
+
 def scrape_by_namespace_label(specs, otelcol, backend, tmp_path, cases):
     """Scrapes one target with a series per namespace in `cases`, like kube-state-metrics."""
     page = "# TYPE m gauge\n" + "".join(f'm{{marker="{ns or "node"}",namespace="{ns}"}} 1\n' for ns in cases)
