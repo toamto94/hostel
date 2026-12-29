@@ -165,14 +165,14 @@ Returns "true" or "". Args: type, exporter (config).
 {{- end }}
 
 {{/*
-Divides the `queue_size` of an exporter by 16, so that it stays the total of all its
+Divides the `queue_size` of an exporter by 4, so that it stays the total of all its
 queues. A queue must hold at least one batch, or the collector does not start.
 */}}
-{{- define "opentelemetry-kube-stack.sixteenthOfQueue" -}}
+{{- define "opentelemetry-kube-stack.quarterOfQueue" -}}
 {{- $exporter := . }}
 {{- $queue := $exporter.sending_queue | default dict }}
 {{- if or (kindIs "float64" $queue.queue_size) (kindIs "int64" $queue.queue_size) (kindIs "int" $queue.queue_size) }}
-{{- $size := max 1 (div (int64 $queue.queue_size) 16) }}
+{{- $size := max 1 (div (int64 $queue.queue_size) 4) }}
 {{- $sizer := $queue.sizer | default "requests" }}
 {{- $batch := $queue.batch }}
 {{- if and (kindIs "map" $batch) (eq $sizer (dig "sizer" (ternary $sizer "items" (hasKey $queue "sizer")) $batch)) }}
@@ -791,7 +791,7 @@ Adds the tenant path for a signal (`metrics` or `logs`):
   exporters for the signal (first match wins); splits requests per header value,
   runs the `processors` of the destination, which can read `hostel.*`, and exports with `tenantHeaders`. With `splitTenantQueues`, it hands them to
   `routing/tenant-<destination>-<signal>` instead, which spreads the tenants by a hash
-  of their name over `<signal>/tenant-<destination>.<0-f>`. Each of these has its own
+  of their name over `<signal>/tenant-<destination>.<0-3>`. Each of these has its own
   copy of the OTLP exporters and so its own queue; other exporters are shared.
 - `<signal>/tenant-unmatched`: tenant data without a destination (or matching a
   destination without exporters for the signal), counted by a sampled debug
@@ -847,9 +847,9 @@ Inbound `hostel.*` attributes are discarded and the attributes are removed befor
 {{- $_ := set $partitionKeys $key (include "opentelemetry-kube-stack.tenantTemplateExpression" (dict "template" $template "vars" $vars "valuesKey" (printf "tenantMetadata.%s" $key) "attributes" $a)) }}
 {{- end }}
 {{- $metadataKeys := keys $partitionKeys | sortAlpha }}
-{{- /* The first hex digit of the hash names the queue. */}}
+{{- /* The first hex digit of the hash selects the queue: 0-3 the first one, c-f the last. */}}
 {{- $queueKey := "tenant_queue" }}
-{{- $digits := splitList "" "0123456789abcdef" }}
+{{- $queues := list "[0-3]" "[4-7]" "[89ab]" "[cdef]" }}
 {{- $split := false }}
 {{- if .splitQueues }}
 {{- range $destination := .destinations }}
@@ -963,17 +963,17 @@ Inbound `hostel.*` attributes are discarded and the attributes are removed befor
 {{- if $copied }}
 {{- $queueRouting := printf "routing/tenant-%s-%s" $name $signal }}
 {{- $queueRoutes := list }}
-{{- range $digit := $digits }}
-{{- $queuePipeline := printf "%s.%s" $pipeline $digit }}
+{{- range $queue, $digits := $queues }}
+{{- $queuePipeline := printf "%s.%d" $pipeline $queue }}
 {{- $queueExporters := $shared }}
 {{- range $exporterName := $copied }}
-{{- $copy := printf "%s.%s" $exporterName $digit }}
-{{- $copyConfig := include "opentelemetry-kube-stack.sixteenthOfQueue" (deepCopy (index $config.exporters $exporterName)) | fromYaml }}
+{{- $copy := printf "%s.%d" $exporterName $queue }}
+{{- $copyConfig := include "opentelemetry-kube-stack.quarterOfQueue" (deepCopy (index $config.exporters $exporterName)) | fromYaml }}
 {{- $_ := set $config.exporters $copy $copyConfig }}
 {{- $queueExporters = append $queueExporters $copy }}
 {{- end }}
 {{- $_ := set $pipelines $queuePipeline (dict "receivers" (list $queueRouting) "processors" list "exporters" $queueExporters) }}
-{{- $queueRoutes = append $queueRoutes (dict "condition" (printf "otelcol.client.metadata[\"%s\"][0] == \"%s\"" $queueKey $digit) "pipelines" (list $queuePipeline)) }}
+{{- $queueRoutes = append $queueRoutes (dict "condition" (printf "IsMatch(otelcol.client.metadata[\"%s\"][0], \"%s\")" $queueKey $digits) "pipelines" (list $queuePipeline)) }}
 {{- end }}
 {{- range $exporterName := $copied }}
 {{- $_ := unset $config.exporters $exporterName }}

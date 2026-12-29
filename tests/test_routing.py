@@ -683,8 +683,8 @@ def test_waiting_logs_survive_a_crash(rendered, otelcol, backend, tmp_path):
         directory.mkdir(parents=True)
         (directory / "0.log").write_text(f"2026-01-01T00:00:00.000000000Z stdout F {namespace}\n")
     first = Collector(otelcol, outage, tmp_path)
-    # `d` and `b` are the first hex digits of the MD5 of the two tenants.
-    exporters = {f"otlp_http/{name}" for name in ("platform-logs-central", r"tenant-dev-dc1-logs-loki\.d", r"tenant-dev-dc1-logs-loki\.b")}
+    # The MD5 of the two tenants starts with `d` and `b`.
+    exporters = {f"otlp_http/{name}" for name in ("platform-logs-central", r"tenant-dev-dc1-logs-loki\.3", r"tenant-dev-dc1-logs-loki\.2")}
     # The queue is written before the first attempt to send.
     first.wait(lambda: all(re.search(rf"Will retry.*{name}", first.log.read_text()) for name in exporters))
     first.process.kill()

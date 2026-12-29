@@ -124,9 +124,9 @@ tenantDestinations: []
 # README for a log schema.
 #     processors: {metrics: [filter/allowlist]}
 
-# -- Spreads the tenants of a destination over 16 queues by a hash of the tenant name,
+# -- Spreads the tenants of a destination over 4 queues by a hash of the tenant name,
 # so that a tenant sending too much delays only the tenants in its own queue. Applies
-# to OTLP exporters; their `queue_size` is the total of the 16 queues.
+# to OTLP exporters; their `queue_size` is the total of the 4 queues.
 splitTenantQueues: true
 
 # -- Default resource attributes applied to every collector pipeline (as a

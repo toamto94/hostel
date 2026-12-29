@@ -1,12 +1,12 @@
 connectors:
   routing/tenant-dev-dc1-logs:
     table:
-    - condition: otelcol.client.metadata["tenant_queue"][0] == "0"
+    - condition: IsMatch(otelcol.client.metadata["tenant_queue"][0], "[0-3]")
       pipelines:
       - logs/tenant-dev-dc1.0
   routing/tenant-dev-dc1-metrics:
     table:
-    - condition: otelcol.client.metadata["tenant_queue"][0] == "0"
+    - condition: IsMatch(otelcol.client.metadata["tenant_queue"][0], "[0-3]")
       pipelines:
       - metrics/tenant-dev-dc1.0
   routing/tenant-logs:
@@ -37,7 +37,7 @@ connectors:
       - metrics/tenant-prod-dc1
   routing/tenant-prod-dc1-metrics:
     table:
-    - condition: otelcol.client.metadata["tenant_queue"][0] == "0"
+    - condition: IsMatch(otelcol.client.metadata["tenant_queue"][0], "[0-3]")
       pipelines:
       - metrics/tenant-prod-dc1.0
 exporters:
@@ -70,7 +70,7 @@ exporters:
     retry_on_failure:
       max_elapsed_time: 1h
     sending_queue:
-      queue_size: 13107200
+      queue_size: 52428800
       sizer: bytes
       storage: file_storage/queue
   otlp_http/tenant-dev-dc1-metrics-mimir.0:
@@ -81,7 +81,7 @@ exporters:
       max_elapsed_time: 1h
     sending_queue:
       num_consumers: 1
-      queue_size: 13107200
+      queue_size: 52428800
       sizer: bytes
       storage: file_storage/queue
   otlp_http/tenant-prod-dc1-metrics-mimir.0:
@@ -92,7 +92,7 @@ exporters:
       max_elapsed_time: 1h
     sending_queue:
       num_consumers: 1
-      queue_size: 13107200
+      queue_size: 52428800
       sizer: bytes
       storage: file_storage/queue
 extensions:

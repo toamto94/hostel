@@ -4794,7 +4794,7 @@
       }
     },
     "splitTenantQueues": {
-      "description": "Spreads the tenants of a destination over 16 queues by a hash of the tenant name. Applies to OTLP exporters.",
+      "description": "Spreads the tenants of a destination over 4 queues by a hash of the tenant name. Applies to OTLP exporters.",
       "type": "boolean"
     },
     "tenantDestinations": {

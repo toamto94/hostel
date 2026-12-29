@@ -12,9 +12,11 @@ CHART = ROOT / "charts" / "hostel"
 VALUES = ROOT / "tests" / "values" / "multi-tenant.yaml"
 
 
-def helm_template(*value_files, values=None, tmp_path=None):
+def helm_template(*value_files, values=None, tmp_path=None, chart=CHART, show_only=None):
     """Runs `helm template`; `values` is an optional dict layered on top."""
-    command = ["helm", "template", "t", str(CHART), "--namespace", "obs", "--kube-version", "1.34.0"]
+    command = ["helm", "template", "t", str(chart), "--namespace", "obs", "--kube-version", "1.34.0"]
+    if show_only:
+        command += ["--show-only", show_only]
     for path in value_files:
         command += ["-f", str(path)]
     if values is not None:
@@ -54,7 +56,23 @@ def otelcol():
     return binary
 
 
+def helm_notes(tmp_path, *value_files, values=None):
+    """Returns the text shown after `helm install`. `helm template` leaves NOTES.txt out, so
+    this renders a copy of the chart that has the text in a ConfigMap."""
+    chart = tmp_path / "chart"
+    shutil.copytree(CHART, chart)
+    notes = chart / "templates" / "NOTES.txt"
+    (chart / "templates" / "_notes.tpl").write_text('{{- define "notes" -}}\n' + notes.read_text() + "{{- end }}")
+    notes.unlink()
+    (chart / "templates" / "notes.yaml").write_text(
+        'apiVersion: v1\nkind: ConfigMap\nmetadata: {name: notes}\ndata: {text: {{ include "notes" . | toJson }}}\n'
+    )
+    result = helm_template(*value_files, values=values, tmp_path=tmp_path, chart=chart, show_only="templates/notes.yaml")
+    assert result.returncode == 0, result.stderr
+    return yaml.safe_load(result.stdout)["data"]["text"]
+
+
 def readme_examples():
-    """The complete values in the chart README: the quick start, then own processors."""
-    readme = (CHART / "README.md.gotmpl").read_text()
-    return [yaml.safe_load(b) for b in re.findall(r"```yaml\n(.*?)```", readme, re.S) if "tenantDestinations" in b]
+    """The complete values in the docs: the quick start, then own processors."""
+    text = "".join(p.read_text() for p in (CHART / "README.md.gotmpl", ROOT / "docs" / "customize.md"))
+    return [yaml.safe_load(b) for b in re.findall(r"```yaml\n(.*?)```", text, re.S) if "tenantDestinations" in b]

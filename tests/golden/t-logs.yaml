@@ -1,7 +1,7 @@
 connectors:
   routing/tenant-dev-dc1-logs:
     table:
-    - condition: otelcol.client.metadata["tenant_queue"][0] == "0"
+    - condition: IsMatch(otelcol.client.metadata["tenant_queue"][0], "[0-3]")
       pipelines:
       - logs/tenant-dev-dc1.0
   routing/tenant-logs:
@@ -38,7 +38,7 @@ exporters:
     retry_on_failure:
       max_elapsed_time: 1h
     sending_queue:
-      queue_size: 65536000
+      queue_size: 262144000
       sizer: bytes
       storage: file_storage/queue
 extensions:
