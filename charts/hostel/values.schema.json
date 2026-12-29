@@ -4758,7 +4758,7 @@
       "type": "string"
     },
     "tenantHeaders": {
-      "description": "Request headers for tenant data, as templates over the tenant variables (e.g. \"{tenant}\").",
+      "description": "Request headers for tenant data, as templates over the tenant variables (e.g. \"{tenant}\" or \"{tenant|upper}\").",
       "type": "object",
       "additionalProperties": {
         "type": "string",
@@ -4870,7 +4870,7 @@
       }
     },
     "tenantMetadata": {
-      "description": "Request metadata for tenant data, as templates over the tenant variables (e.g. \"logs-{tenant}\").",
+      "description": "Request metadata for tenant data, as templates over the tenant variables (e.g. \"logs-{tenant}\" or \"logs-{tenant|upper}\").",
       "type": "object",
       "propertyNames": {
         "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"
@@ -4891,6 +4891,20 @@
         },
         "pattern": {
           "type": "string"
+        },
+        "nearMiss": {
+          "description": "Names that look like a tenant namespace. `pattern` is a regex that must match the whole name; empty disables it.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "pattern": {
+              "type": "string"
+            },
+            "action": {
+              "type": "string",
+              "enum": ["warn", "drop"]
+            }
+          }
         }
       }
     },

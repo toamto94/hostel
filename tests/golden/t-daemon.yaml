@@ -222,6 +222,7 @@ processors:
       statements:
       - delete_matching_keys(resource.attributes, "^mt\\.")
       - set(resource.attributes["mt.claimed"], resource.attributes["k8s.namespace.name"])
+      - set(resource.attributes["mt.sender.k8s.node.name"], resource.attributes["k8s.node.name"]) where resource.attributes["k8s.node.name"] != nil
       - delete_matching_keys(resource.attributes, "^(?:k8s\\.namespace\\.name|k8s\\.node\\.name|k8s\\.pod\\.ip|k8s\\.pod\\.name|k8s\\.pod\\.uid)$")
   transform/pushed-claims-metrics:
     error_mode: propagate
@@ -232,6 +233,7 @@ processors:
       statements:
       - delete_matching_keys(resource.attributes, "^mt\\.")
       - set(resource.attributes["mt.claimed"], resource.attributes["k8s.namespace.name"])
+      - set(resource.attributes["mt.sender.k8s.node.name"], resource.attributes["k8s.node.name"]) where resource.attributes["k8s.node.name"] != nil
       - delete_matching_keys(resource.attributes, "^(?:k8s\\.namespace\\.name|k8s\\.node\\.name|k8s\\.pod\\.ip|k8s\\.pod\\.name|k8s\\.pod\\.uid)$")
   transform/pushed-namespace-logs:
     error_mode: propagate
@@ -240,8 +242,11 @@ processors:
       - otelcol.client.addr != nil and otelcol.client.addr != ""
       context: resource
       statements:
+      - set(resource.attributes["mt.no_pod"], true) where resource.attributes["k8s.namespace.name"] == nil
+      - replace_all_patterns(resource.attributes, "key", "^((?:host|k8s\\.node)\\.)", "mt.sender.$$1") where resource.attributes["mt.no_pod"] == true
       - set(resource.attributes["k8s.namespace.name"], resource.attributes["mt.claimed"]) where resource.attributes["k8s.namespace.name"] == nil and not IsMatch(resource.attributes["mt.claimed"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")
-      - delete_matching_keys(resource.attributes, "^mt\\.")
+      - delete_key(resource.attributes, "mt.claimed")
+      - delete_matching_keys(resource.attributes, "^mt\\.") where resource.attributes["mt.no_pod"] == nil
   transform/pushed-namespace-metrics:
     error_mode: propagate
     metric_statements:
@@ -249,8 +254,31 @@ processors:
       - otelcol.client.addr != nil and otelcol.client.addr != ""
       context: resource
       statements:
+      - set(resource.attributes["mt.no_pod"], true) where resource.attributes["k8s.namespace.name"] == nil
+      - replace_all_patterns(resource.attributes, "key", "^((?:host|k8s\\.node)\\.)", "mt.sender.$$1") where resource.attributes["mt.no_pod"] == true
       - set(resource.attributes["k8s.namespace.name"], resource.attributes["mt.claimed"]) where resource.attributes["k8s.namespace.name"] == nil and not IsMatch(resource.attributes["mt.claimed"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")
-      - delete_matching_keys(resource.attributes, "^mt\\.")
+      - delete_key(resource.attributes, "mt.claimed")
+      - delete_matching_keys(resource.attributes, "^mt\\.") where resource.attributes["mt.no_pod"] == nil
+  transform/pushed-node-logs:
+    error_mode: propagate
+    log_statements:
+    - conditions:
+      - resource.attributes["mt.no_pod"] == true
+      context: resource
+      statements:
+      - delete_matching_keys(resource.attributes, "^(?:host|k8s\\.node)\\.")
+      - replace_all_patterns(resource.attributes, "key", "^mt\\.sender\\.", "")
+      - delete_key(resource.attributes, "mt.no_pod")
+  transform/pushed-node-metrics:
+    error_mode: propagate
+    metric_statements:
+    - conditions:
+      - resource.attributes["mt.no_pod"] == true
+      context: resource
+      statements:
+      - delete_matching_keys(resource.attributes, "^(?:host|k8s\\.node)\\.")
+      - replace_all_patterns(resource.attributes, "key", "^mt\\.sender\\.", "")
+      - delete_key(resource.attributes, "mt.no_pod")
   transform/tenant-cleanup-logs:
     error_mode: ignore
     log_statements:
@@ -526,6 +554,7 @@ service:
       - k8s_attributes
       - resource_detection/env
       - transform/objects-node
+      - transform/pushed-node-logs
       - resource/hostname
       - filter/platform-logs
       - queue_batch
@@ -544,6 +573,7 @@ service:
       - k8s_attributes
       - resource_detection/env
       - transform/objects-node
+      - transform/pushed-node-logs
       - resource/hostname
       - transform/tenant-logs
       - filter/tenant-logs
@@ -577,6 +607,7 @@ service:
       - filter/platform-unattributed-metrics
       - k8s_attributes
       - resource_detection/env
+      - transform/pushed-node-metrics
       - resource/hostname
       - filter/platform-metrics
       - queue_batch
@@ -599,6 +630,7 @@ service:
       - filter/tenant-unattributed-metrics
       - k8s_attributes
       - resource_detection/env
+      - transform/pushed-node-metrics
       - resource/hostname
       - transform/tenant-metrics
       - filter/tenant-metrics
