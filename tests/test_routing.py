@@ -65,7 +65,8 @@ def items(body):
 def backend():
     """HTTP server recording (marker, (destination, X-Scope-OrgID, X-Env-Dc), attribute keys).
 
-    `resources` maps each marker to its resource attributes.
+    `resources` maps each marker to its resource attributes. Requests of the tenants in
+    `over_limit` are answered with 429 and only recorded in `refused`.
     """
     received, resources = [], {}
 
@@ -75,6 +76,12 @@ def backend():
             if self.headers.get("Content-Encoding") == "gzip":
                 raw = gzip.decompress(raw)
             route = (self.path.split("/")[1], self.headers.get("X-Scope-OrgID"), self.headers.get("X-Env-Dc"))
+            if route[1] in server.over_limit:
+                server.refused.append(route[1])
+                self.send_response(429)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             body = json.loads(raw)
             for signal in ("resourceLogs", "resourceMetrics"):
                 for resource in body.get(signal, []):
@@ -93,6 +100,7 @@ def backend():
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     server.received, server.resources = received, resources
+    server.over_limit, server.refused = set(), []
     yield server
     server.shutdown()
     server.server_close()
@@ -363,6 +371,19 @@ def test_otlp_metrics_reach_only_their_tenant(start_daemon, backend):
     check_delivery(daemon, backend, {marker: route for marker, (_, _, route) in cases.items()})
 
 
+def test_rejected_tenant_does_not_hold_up_others(start_daemon, backend):
+    """With one queue, the retries of the first tenant would block the second one."""
+    ips = pods_by_namespace([DEV, "id003-shop-dev-dc1"])
+    daemon = start_daemon([pod(namespace, ip) for namespace, ip in ips.items()])
+    backend.over_limit.add("id001")
+    push(daemon, "metrics", "noisy", ips[DEV])
+    daemon.wait(lambda: backend.refused)
+    push(daemon, "metrics", "quiet", ips["id003-shop-dev-dc1"])
+    # The first retry comes after at least 2.5 s.
+    daemon.wait(lambda: backend.received, timeout=2.4)
+    assert [name for name, _, _ in backend.received] == ["quiet"]
+
+
 @pytest.mark.parametrize("signal", ["metrics", "logs"])
 def test_pushed_claims_do_not_change_the_tenant(start_daemon, backend, signal):
     """A pod cannot pose as a pod of another namespace, whatever it sends."""
@@ -530,7 +551,8 @@ def test_waiting_logs_survive_a_crash(rendered, otelcol, backend, tmp_path):
         directory.mkdir(parents=True)
         (directory / "0.log").write_text(f"2026-01-01T00:00:00.000000000Z stdout F {namespace}\n")
     first = Collector(otelcol, outage, tmp_path)
-    exporters = {f"otlp_http/{name}" for name in ("platform-logs-central", "tenant-dev-dc1-logs-loki")}
+    # `d` and `b` are the first hex digits of the MD5 of the two tenants.
+    exporters = {f"otlp_http/{name}" for name in ("platform-logs-central", r"tenant-dev-dc1-logs-loki\.d", r"tenant-dev-dc1-logs-loki\.b")}
     # The queue is written before the first attempt to send.
     first.wait(lambda: all(re.search(rf"Will retry.*{name}", first.log.read_text()) for name in exporters))
     first.process.kill()

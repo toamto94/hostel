@@ -4755,6 +4755,10 @@
         "minLength": 1
       }
     },
+    "splitTenantQueues": {
+      "description": "Spreads the tenants of a destination over 16 queues by a hash of the tenant name. Applies to OTLP exporters.",
+      "type": "boolean"
+    },
     "tenantDestinations": {
       "description": "Destinations for tenant data; the first entry whose `match` fits the data receives it. Exporters are listed per signal.",
       "type": "array",

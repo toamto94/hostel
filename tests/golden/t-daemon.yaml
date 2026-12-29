@@ -1,4 +1,14 @@
 connectors:
+  routing/tenant-dev-dc1-logs:
+    table:
+    - condition: otelcol.client.metadata["tenant_queue"][0] == "0"
+      pipelines:
+      - logs/tenant-dev-dc1.0
+  routing/tenant-dev-dc1-metrics:
+    table:
+    - condition: otelcol.client.metadata["tenant_queue"][0] == "0"
+      pipelines:
+      - metrics/tenant-dev-dc1.0
   routing/tenant-logs:
     default_pipelines:
     - logs/tenant-unmatched
@@ -25,6 +35,11 @@ connectors:
       context: datapoint
       pipelines:
       - metrics/tenant-prod-dc1
+  routing/tenant-prod-dc1-metrics:
+    table:
+    - condition: otelcol.client.metadata["tenant_queue"][0] == "0"
+      pipelines:
+      - metrics/tenant-prod-dc1.0
 exporters:
   debug: {}
   debug/tenant-unmatched:
@@ -35,18 +50,22 @@ exporters:
     endpoint: http://capture.invalid/platform
   otlp_http/platform-metrics-central:
     endpoint: http://capture.invalid/platform
-  otlp_http/tenant-dev-dc1-logs-loki:
+  otlp_http/tenant-dev-dc1-logs-loki.0:
     auth:
       authenticator: headers_setter/tenant
     endpoint: http://capture.invalid/dev-dc1
-  otlp_http/tenant-dev-dc1-metrics-mimir:
+  otlp_http/tenant-dev-dc1-metrics-mimir.0:
     auth:
       authenticator: headers_setter/tenant
     endpoint: http://capture.invalid/dev-dc1
-  otlp_http/tenant-prod-dc1-metrics-mimir:
+    sending_queue:
+      num_consumers: 1
+  otlp_http/tenant-prod-dc1-metrics-mimir.0:
     auth:
       authenticator: headers_setter/tenant
     endpoint: http://capture.invalid/prod-dc1
+    sending_queue:
+      num_consumers: 1
 extensions:
   headers_setter/tenant:
     headers:
@@ -179,10 +198,12 @@ processors:
     keys:
       tenant_header_0: Concat([log.attributes["mt.g.env"], "/", log.attributes["mt.g.dc"]], "")
       tenant_header_1: log.attributes["mt.tenant"]
+      tenant_queue: Substring(MD5(log.attributes["mt.tenant"]), 0, 1)
   partitioning/tenant-metrics:
     keys:
       tenant_header_0: Concat([datapoint.attributes["mt.g.env"], "/", datapoint.attributes["mt.g.dc"]], "")
       tenant_header_1: datapoint.attributes["mt.tenant"]
+      tenant_queue: Substring(MD5(datapoint.attributes["mt.tenant"]), 0, 1)
   queue_batch:
     batch:
       flush_timeout: 1s
@@ -515,12 +536,18 @@ service:
       - k8s_objects
     logs/tenant-dev-dc1:
       exporters:
-      - otlp_http/tenant-dev-dc1-logs-loki
+      - routing/tenant-dev-dc1-logs
       processors:
       - partitioning/tenant-logs
       - transform/tenant-cleanup-logs
       receivers:
       - routing/tenant-logs
+    logs/tenant-dev-dc1.0:
+      exporters:
+      - otlp_http/tenant-dev-dc1-logs-loki.0
+      processors: []
+      receivers:
+      - routing/tenant-dev-dc1-logs
     logs/tenant-unmatched:
       exporters:
       - debug/tenant-unmatched
@@ -573,20 +600,32 @@ service:
       - prometheus/kube_state_metrics
     metrics/tenant-dev-dc1:
       exporters:
-      - otlp_http/tenant-dev-dc1-metrics-mimir
+      - routing/tenant-dev-dc1-metrics
       processors:
       - partitioning/tenant-metrics
       - transform/tenant-cleanup-metrics
       receivers:
       - routing/tenant-metrics
+    metrics/tenant-dev-dc1.0:
+      exporters:
+      - otlp_http/tenant-dev-dc1-metrics-mimir.0
+      processors: []
+      receivers:
+      - routing/tenant-dev-dc1-metrics
     metrics/tenant-prod-dc1:
       exporters:
-      - otlp_http/tenant-prod-dc1-metrics-mimir
+      - routing/tenant-prod-dc1-metrics
       processors:
       - partitioning/tenant-metrics
       - transform/tenant-cleanup-metrics
       receivers:
       - routing/tenant-metrics
+    metrics/tenant-prod-dc1.0:
+      exporters:
+      - otlp_http/tenant-prod-dc1-metrics-mimir.0
+      processors: []
+      receivers:
+      - routing/tenant-prod-dc1-metrics
     metrics/tenant-unmatched:
       exporters:
       - debug/tenant-unmatched
