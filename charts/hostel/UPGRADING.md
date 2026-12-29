@@ -1,6 +1,7 @@
 # Upgrade guidelines
 
-The sections with versions below come from the upstream chart.
+This file was modified for hostel. The sections with versions below come from the
+upstream opentelemetry-kube-stack chart (see NOTICE).
 
 ## hostel: one role per collector
 

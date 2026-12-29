@@ -426,3 +426,8 @@ Design decisions, validation evidence and open work:
 | tenantHeaders | object | `{"X-Scope-OrgID":"{tenant}"}` | Request headers for tenant data (all signals), as templates over the tenant variables. Each request holds data with a single set of header values. |
 | tenantMetadata | object | `{}` | Request metadata for tenant data (all signals), as templates over the tenant variables, for exporters that read client metadata, e.g. Kafka `logs.topic_from_metadata_key: topic`. |
 | tenantNamespaceSelector | object | `{"matchType":"prefix","pattern":""}` | Select tenant namespaces by prefix or regex; an empty pattern disables selection. A regex must match the whole namespace name. Named groups become variables for `tenantHeaders` and `tenantDestinations`, together with `{namespace}` and `{tenant}` (the group `tenant`, otherwise the namespace name). |
+
+## License
+
+[Apache-2.0](https://github.com/toamto94/hostel/blob/main/LICENSE), like the upstream chart. [NOTICE](https://github.com/toamto94/hostel/blob/main/NOTICE) lists the
+upstream projects hostel is based on and the components it bundles.

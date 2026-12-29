@@ -1,0 +1,26 @@
+hostel
+Copyright 2026 The hostel authors
+
+The chart in charts/hostel is a modified version of the opentelemetry-kube-stack chart from
+https://github.com/open-telemetry/opentelemetry-helm-charts, licensed under the
+Apache License, Version 2.0. Files changed for hostel say so at the top.
+
+It bundles these third-party components, all licensed under the Apache License,
+Version 2.0:
+
+- charts/hostel/charts/opentelemetry-operator
+  https://github.com/open-telemetry/opentelemetry-helm-charts
+- charts/hostel/charts/kube-state-metrics and charts/hostel/charts/prometheus-node-exporter
+  https://github.com/prometheus-community/helm-charts
+- charts/hostel/charts/otel-crds
+  https://github.com/open-telemetry/opentelemetry-operator
+- charts/hostel/charts/prometheus-crds
+  https://github.com/prometheus-operator/prometheus-operator
+
+The Prometheus Operator carries this notice:
+
+  CoreOS Project
+  Copyright 2015 CoreOS, Inc
+
+  This product includes software developed at CoreOS, Inc.
+  (http://www.coreos.com/).

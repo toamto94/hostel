@@ -1,3 +1,6 @@
+# Modified for hostel; based on the opentelemetry-kube-stack chart from
+# https://github.com/open-telemetry/opentelemetry-helm-charts (see NOTICE).
+
 # Collect all metrics from pods on the daemon set's node with at least this annotation
 # prometheus.io/scrape: 'true'
 # This can be further customized by setting the following annotations:

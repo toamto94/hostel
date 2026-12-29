@@ -1,3 +1,7 @@
+{{- /*
+Modified for hostel; based on the opentelemetry-kube-stack chart from
+https://github.com/open-telemetry/opentelemetry-helm-charts (see NOTICE).
+*/ -}}
 {{/*
 Normalizes user-supplied collector.config component names before applying
 presets. Old component keys and pipeline references are rewritten to the new

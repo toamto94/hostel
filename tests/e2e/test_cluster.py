@@ -288,7 +288,7 @@ def test_collectors_have_the_permissions_they_need_and_no_more():
     accounts = ["hostel-daemon-collector", "hostel-logs-collector", "hostel-daemon-targetallocator"]
     for account in accounts:
         user = f"--as=system:serviceaccount:hostel:{account}"
-        for request in (["get", "secrets"], ["get", "nodes/proxy"], ["update", "leases", "-n", "kube-system"], ["delete", "leases", "-n", "hostel"]):
+        for request in (["get", "secrets"], ["get", "nodes", "--subresource=proxy"], ["update", "leases", "-n", "kube-system"], ["delete", "leases", "-n", "hostel"]):
             answer = subprocess.run(["kubectl", "--context", "kind-hostel", "auth", "can-i", *request, user], capture_output=True, text=True)
             assert answer.stdout.strip() == "no", (account, request, answer.stderr)
     for pod in pods("-n", "hostel", "-l", "app.kubernetes.io/component=opentelemetry-collector"):
