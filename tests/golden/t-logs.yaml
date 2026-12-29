@@ -20,13 +20,33 @@ exporters:
     verbosity: basic
   otlp_http/platform-logs-central:
     endpoint: http://capture.invalid/platform
+    retry_on_failure:
+      max_elapsed_time: 1h
+    sending_queue:
+      queue_size: 1048576000
+      sizer: bytes
+      storage: file_storage/queue
   otlp_http/tenant-dev-dc1-logs-loki:
     auth:
       authenticator: headers_setter/tenant
     endpoint: http://capture.invalid/dev-dc1
+    retry_on_failure:
+      max_elapsed_time: 1h
+    sending_queue:
+      queue_size: 1048576000
+      sizer: bytes
+      storage: file_storage/queue
 extensions:
   file_storage:
     directory: /var/lib/otelcol
+  file_storage/queue:
+    compaction:
+      cleanup_on_start: true
+      directory: /var/lib/otelcol/queue
+      on_rebound: true
+    create_directory: true
+    directory: /var/lib/otelcol/queue
+    fsync: true
   headers_setter/tenant:
     headers:
     - action: upsert
@@ -172,6 +192,7 @@ service:
   extensions:
   - file_storage
   - headers_setter/tenant
+  - file_storage/queue
   pipelines:
     logs/platform:
       exporters:

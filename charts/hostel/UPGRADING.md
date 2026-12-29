@@ -11,6 +11,13 @@ The sections with versions below come from the upstream chart.
 - `resource_detection` uses `env.attributes`, which old Collector images reject. The
   default image supports it.
 
+## hostel: container logs wait on disk
+
+The `logs` collector now keeps logs that an OTLP backend does not accept yet in
+`/var/lib/otelcol/queue` on the node, up to 1000 MiB per backend. Check that the nodes
+have this much free disk, or lower
+`collectors.logs.presets.logsCollection.diskQueueMiB` (0 keeps them in memory).
+
 ## hostel: resource limits and `queue_batch`
 
 - `collectors.daemon` and `collectors.logs` now set `resources`, which take

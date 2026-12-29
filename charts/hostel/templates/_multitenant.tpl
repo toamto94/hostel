@@ -36,12 +36,13 @@ Escapes a regex for use inside a double-quoted OTTL string literal.
 {{/*
 Adds platform or tenant destination exporter entries to the collector config as
 `<type>/<kind>-<name>` and returns their names as a YAML list. Args: config,
-exporters, kind, valuesKey, extra (config merged into every exporter that does not
-set `tenantHeaders: false`).
+collector, exporters, kind, valuesKey, extra (config merged into every exporter that
+does not set `tenantHeaders: false`).
 */}}
 {{- define "opentelemetry-kube-stack.collector.addExporters" -}}
 {{- $names := list }}
 {{- $all := .config.exporters | default dict }}
+{{- $queueMiB := include "opentelemetry-kube-stack.collector.diskQueueMiB" .collector | int64 }}
 {{- range $i, $exporter := .exporters }}
 {{- $name := required (printf "%s[%d].name is required" $.valuesKey $i) $exporter.name }}
 {{- $type := required (printf "%s[%d].type is required" $.valuesKey $i) $exporter.type }}
@@ -56,11 +57,51 @@ set `tenantHeaders: false`).
 {{- if ne (toString (dig "tenantHeaders" true $exporter)) "false" }}
 {{- $exporterConfig = mustMergeOverwrite $exporterConfig (deepCopy ($.extra | default dict)) }}
 {{- end }}
+{{- if and $queueMiB (regexMatch "^otlp(_?http|_grpc)?$" $type) }}
+{{- $exporterConfig = include "opentelemetry-kube-stack.collector.diskQueueExporter" (dict "exporter" $exporterConfig "sizeMiB" $queueMiB) | fromYaml }}
+{{- end }}
 {{- $_ := set $all $exporterName $exporterConfig }}
 {{- $names = append $names $exporterName }}
 {{- end }}
 {{- $_ := set .config "exporters" $all }}
 {{- $names | toYaml }}
+{{- end }}
+
+{{/*
+Size of the on-disk exporter queues of a collector in MiB, 0 or "" for queues in memory.
+They need the host directory that `storeCheckpoints` mounts.
+*/}}
+{{- define "opentelemetry-kube-stack.collector.diskQueueMiB" -}}
+{{- $logs := dig "presets" "logsCollection" dict . }}
+{{- if and $logs.enabled $logs.storeCheckpoints }}
+{{- $logs.diskQueueMiB | default 0 }}
+{{- end }}
+{{- end }}
+
+{{/*
+Puts the sending queue of an OTLP exporter on disk. Settings of the exporter win; its
+`queue_size` keeps its own unit. Args: exporter (config), sizeMiB.
+*/}}
+{{- define "opentelemetry-kube-stack.collector.diskQueueExporter" -}}
+{{- $exporter := .exporter }}
+{{- $queue := $exporter.sending_queue | default dict }}
+{{- $inMemory := or (eq (toString $queue.enabled) "false") $queue.wait_for_result (hasKey $queue "storage") }}
+{{- if not $inMemory }}
+{{- $_ := set $queue "storage" "file_storage/queue" }}
+{{- if not (or $queue.queue_size $queue.sizer) }}
+{{- $_ := set $queue "sizer" "bytes" }}
+{{- $_ := set $queue "queue_size" (mul .sizeMiB 1048576) }}
+{{- /* Without its own sizer, the batch would now be measured in bytes, too. */}}
+{{- if and (kindIs "map" $queue.batch) (not (dig "batch" "sizer" "" $queue)) }}
+{{- $_ := set $queue.batch "sizer" "items" }}
+{{- end }}
+{{- end }}
+{{- $_ := set $exporter "sending_queue" $queue }}
+{{- /* The default gives up after 5 minutes. No limit would let requests that the
+backend never accepts block the queue forever. */}}
+{{- $_ := set $exporter "retry_on_failure" (mustMergeOverwrite (dict "max_elapsed_time" "1h") ($exporter.retry_on_failure | default dict)) }}
+{{- end }}
+{{- $exporter | toYaml }}
 {{- end }}
 
 {{/*
@@ -230,6 +271,7 @@ Args: config (modified).
 Applies the platform and tenant paths for metrics and logs, as enabled by the
 collector presets `platformMetrics`, `tenantMetrics`, `platformLogs` and
 `tenantLogs`. Then, for every collector:
+- adds the storage of the on-disk exporter queues, if an exporter uses it;
 - removes the `metrics` and `logs` pipelines these paths were copied from if they
   only export to `debug`, because they would process every item once more;
 - moves `memory_limiter` to the front, before the processors that presets put
@@ -279,6 +321,18 @@ Args: collector, values (root values).
 {{- if and (dig "presets" (printf "tenant%s" (title $signal)) "enabled" false $collector) $hasDestinations }}
 {{- $_ := set $collector "config" (include "opentelemetry-kube-stack.collector.applyTenantConfig" (dict "collector" $collector "signal" $signal "destinations" $values.tenantDestinations "headers" $values.tenantHeaders "metadata" $values.tenantMetadata "tenantNamespaceSelector" $values.tenantNamespaceSelector "tenantNamespaceRegex" $regex) | fromYaml) }}
 {{- end }}
+{{- end }}
+{{- $usesDisk := false }}
+{{- range $exporter := $collector.config.exporters | default dict }}
+{{- if eq (dig "sending_queue" "storage" "" ($exporter | default dict) | toString) "file_storage/queue" }}
+{{- $usesDisk = true }}
+{{- end }}
+{{- end }}
+{{- if $usesDisk }}
+{{- /* `fsync`: the collector does not start with a file damaged by a node crash. */}}
+{{- $storage := dict "directory" "/var/lib/otelcol/queue" "create_directory" true "fsync" true "compaction" (dict "on_rebound" true "cleanup_on_start" true "directory" "/var/lib/otelcol/queue") }}
+{{- $_ := set $collector.config "extensions" (mustMergeOverwrite (dict "file_storage/queue" $storage) ($collector.config.extensions | default dict)) }}
+{{- $_ := set $collector.config.service "extensions" (append ($collector.config.service.extensions | default list) "file_storage/queue" | uniq) }}
 {{- end }}
 {{- $pipelines := dig "service" "pipelines" dict $collector.config }}
 {{- range $signal := $signals }}
@@ -342,7 +396,7 @@ processors, drops data from tenant namespaces and unattributed pushed data, and 
 {{- if not .tenantNamespaceRegex }}
 {{- fail (printf "platformExporters.%s requires tenantNamespaceSelector.pattern; without it tenant %s would be exported to the platform backend" $signal $signal) }}
 {{- end }}
-{{- $exporterNames := include "opentelemetry-kube-stack.collector.addExporters" (dict "config" $config "exporters" .exporters "kind" (printf "platform-%s" $signal) "valuesKey" (printf "platformExporters.%s" $signal)) | fromYamlArray }}
+{{- $exporterNames := include "opentelemetry-kube-stack.collector.addExporters" (dict "collector" .collector "config" $config "exporters" .exporters "kind" (printf "platform-%s" $signal) "valuesKey" (printf "platformExporters.%s" $signal)) | fromYamlArray }}
 {{- $ottlRegex := include "opentelemetry-kube-stack.ottlString" .tenantNamespaceRegex }}
 {{- $condition := printf "IsMatch(resource.attributes[\"k8s.namespace.name\"], \"%s\")" $ottlRegex }}
 {{- if eq $signal "metrics" }}
@@ -547,7 +601,7 @@ Inbound `mt.*` attributes are discarded and the attributes are removed before ex
 {{- end }}
 {{- $pipeline := $unmatched }}
 {{- if $exporters }}
-{{- $exporterNames := include "opentelemetry-kube-stack.collector.addExporters" (dict "config" $config "exporters" $exporters "kind" (printf "tenant-%s-%s" $name $signal) "valuesKey" $valuesKey "extra" $extra) | fromYamlArray }}
+{{- $exporterNames := include "opentelemetry-kube-stack.collector.addExporters" (dict "collector" $.collector "config" $config "exporters" $exporters "kind" (printf "tenant-%s-%s" $name $signal) "valuesKey" $valuesKey "extra" $extra) | fromYamlArray }}
 {{- if $metadataKeys }}
 {{- range $exporterName := $exporterNames }}
 {{- $exporterConfig := index $config.exporters $exporterName }}

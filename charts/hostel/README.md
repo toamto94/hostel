@@ -126,13 +126,31 @@ this for busy nodes. The other settings follow from the limit:
 - `GOMEMLIMIT` is 80% of the limit, so memory is cleaned up earlier. Set it in
   `env` to override it.
 
-By default a backend outage delays all tenants but keeps as much data as possible.
-To keep other tenants flowing instead, limit the queue of an exporter. Data that
-does not fit is dropped:
+### When a backend is down
 
-```yaml
-config: {sending_queue: {sizer: bytes, queue_size: 50000000}}
-```
+- **Container logs** wait in a queue on the node's disk, so other tenants are not
+  delayed and a restart of the collector loses nothing from the queue. This applies
+  to OTLP exporters (`otlp_http`, `otlp_grpc`) of the `logs` collector.
+- **Everything else** (metrics, pushed data, events, other exporter types) waits in
+  memory. A long outage can fill it, and then data of all tenants is refused.
+
+The queue needs no PersistentVolume or StorageClass. It is in `/var/lib/otelcol/queue`
+on the node, next to the read offsets.
+
+- **Free disk:** up to 1000 MiB per log backend on each node, plus about 10%. With one
+  platform backend and three tenant destinations, keep about 4.5 GB free. The space is
+  released when the queue has drained.
+- **Limit:** `collectors.logs.presets.logsCollection.diskQueueMiB`; 0 keeps the queue in
+  memory. A `sending_queue.queue_size` in an exporter's `config` replaces the limit for
+  that exporter.
+- **Queue full:** new logs for that backend are dropped and counted in
+  `otelcol_exporter_enqueue_failed_log_records`. If the disk itself is full, most
+  waiting logs are lost, so keep the limit below the free space.
+- **Long outages:** a request is given up after one hour of retries
+  (`retry_on_failure.max_elapsed_time`). Up to 10 requests per backend are retried at a
+  time; the others wait without a time limit.
+- **Lost node:** logs that wait on its disk are lost with it.
+- **Renamed or removed exporters** leave their queue file behind. Delete it by hand.
 
 The `metrics` and `logs` pipelines, which only print a summary with the `debug`
 exporter, are left out when a platform or tenant path replaces them. Give such a
@@ -140,9 +158,9 @@ pipeline another exporter to keep it.
 
 ## Limitations
 
-- All tenants on a node share the memory of its collectors. If a backend is down
-  for long, its waiting data can fill that memory, and then data of all tenants is
-  refused until there is room again (see "Overload").
+- All tenants on a node share the memory of its collectors. If a metrics backend is
+  down for long, its waiting data can fill that memory, and then metrics and pushed
+  data of all tenants are refused until there is room again (see "Overload").
 - The operator webhook certificate is self-signed and expires after 365 days;
   every `helm upgrade` renews it. If cert-manager is installed, set
   `opentelemetry-operator.admissionWebhooks.certManager.enabled: true` instead.
@@ -204,7 +222,7 @@ Design decisions, validation evidence and open work:
 | collectors.daemon.resources | object | `{"limits":{"memory":"512Mi"},"requests":{"cpu":"100m","memory":"256Mi"}}` | The memory limit also sets GOMEMLIMIT (80%) and the `memory_limiter` thresholds. No CPU limit, because throttling delays exports and fills the queues. |
 | collectors.daemon.scrape_configs_file | string | `""` | A scrape config file loaded into the daemon collector's prometheus receiver. Mutually exclusive with `presets.prometheus.*`, which this chart uses by default. |
 | collectors.daemon.suffix | string | `"daemon"` |  |
-| collectors.logs | object | `{"config":{"exporters":{"debug":{}},"processors":{"memory_limiter":{"check_interval":"1s","limit_percentage":75,"spike_limit_percentage":25},"queue_batch":{"batch":{"flush_timeout":"1s","max_size":1500,"min_size":1000}},"resource/hostname":{"attributes":[{"action":"insert","from_attribute":"k8s.node.name","key":"host.name"}]},"resourcedetection/env":{"override":false,"timeout":"2s"}},"service":{"pipelines":{"logs":{"exporters":["debug"],"processors":["memory_limiter","resourcedetection/env","resource/hostname","queue_batch"],"receivers":[]}}}},"enabled":true,"mode":"daemonset","presets":{"kubernetesAttributes":{"enabled":true},"logsCollection":{"enabled":true,"includeCollectorLogs":false,"storeCheckpoints":true},"platformLogs":{"enabled":true},"resourceDetection":{"env":{"enabled":true},"k8s_api":{"enabled":true}},"tenantLogs":{"enabled":true}},"resources":{"limits":{"memory":"512Mi"},"requests":{"cpu":"100m","memory":"256Mi"}},"suffix":"logs"}` | Container log files of each node. Separate from `daemon` so log volume cannot starve metrics, and only this collector runs as root (to read /var/log/pods and store read offsets on the host). |
+| collectors.logs | object | `{"config":{"exporters":{"debug":{}},"processors":{"memory_limiter":{"check_interval":"1s","limit_percentage":75,"spike_limit_percentage":25},"queue_batch":{"batch":{"flush_timeout":"1s","max_size":1500,"min_size":1000}},"resource/hostname":{"attributes":[{"action":"insert","from_attribute":"k8s.node.name","key":"host.name"}]},"resourcedetection/env":{"override":false,"timeout":"2s"}},"service":{"pipelines":{"logs":{"exporters":["debug"],"processors":["memory_limiter","resourcedetection/env","resource/hostname","queue_batch"],"receivers":[]}}}},"enabled":true,"mode":"daemonset","presets":{"kubernetesAttributes":{"enabled":true},"logsCollection":{"diskQueueMiB":1000,"enabled":true,"includeCollectorLogs":false,"storeCheckpoints":true},"platformLogs":{"enabled":true},"resourceDetection":{"env":{"enabled":true},"k8s_api":{"enabled":true}},"tenantLogs":{"enabled":true}},"resources":{"limits":{"memory":"512Mi"},"requests":{"cpu":"100m","memory":"256Mi"}},"suffix":"logs"}` | Container log files of each node. Separate from `daemon` so log volume cannot starve metrics, and only this collector runs as root (to read /var/log/pods and store read offsets on the host). |
 | collectors.logs.resources | object | `{"limits":{"memory":"512Mi"},"requests":{"cpu":"100m","memory":"256Mi"}}` | The memory limit also sets GOMEMLIMIT (80%) and the `memory_limiter` thresholds. No CPU limit, because throttling delays exports and fills the queues. |
 | commonLabels | object | `{}` | Labels applied to all first-party resources rendered by this chart. Chart-required labels and selectors always take precedence over these values. |
 | coreDns | object | disabled (`enabled: false`), see [values.yaml](./values.yaml) | Component scraping coreDns. Use either this or kubeDns |
@@ -261,7 +279,8 @@ Design decisions, validation evidence and open work:
 | defaultCRConfig.presets.kubernetesObjects.rbac | object | `{"enabled":true}` | RBAC resources: roles, rolebindings, clusterroles, clusterrolebindings |
 | defaultCRConfig.presets.kubernetesObjects.storage | object | `{"enabled":true}` | Storage resources: storageclasses, persistentvolumes, persistentvolumeclaims |
 | defaultCRConfig.presets.kubernetesObjects.watch | bool | `false` | When enabled, watch mode is added alongside pull to stream real-time changes. |
-| defaultCRConfig.presets.logsCollection | object | `{"enabled":false,"includeCollectorLogs":true,"maxRecombineLogSize":102400,"storeCheckpoints":false}` | Configures the collector to collect logs. Adds the file_log receiver to the logs pipeline and adds the necessary volumes and volume mounts. Best used with mode = daemonset. See https://opentelemetry.io/docs/kubernetes/collector/components/#filelog-receiver for details on the receiver. |
+| defaultCRConfig.presets.logsCollection | object | `{"diskQueueMiB":0,"enabled":false,"includeCollectorLogs":true,"maxRecombineLogSize":102400,"storeCheckpoints":false}` | Configures the collector to collect logs. Adds the file_log receiver to the logs pipeline and adds the necessary volumes and volume mounts. Best used with mode = daemonset. See https://opentelemetry.io/docs/kubernetes/collector/components/#filelog-receiver for details on the receiver. |
+| defaultCRConfig.presets.logsCollection.diskQueueMiB | int | `0` | Size limit per backend, in MiB, of the queue on the node's disk for logs that an OTLP backend does not accept yet; 0 keeps them in memory. Requires `storeCheckpoints`. |
 | defaultCRConfig.presets.logsCollection.maxRecombineLogSize | int | `102400` | The maximum bytes size of the recombined field. Once the size exceeds the limit, all received entries of the source will be combined and flushed. |
 | defaultCRConfig.presets.logsCollection.storeCheckpoints | bool | `false` | Enabling this writes checkpoints in /var/lib/otelcol/ host directory. Note this changes collector's user to root, so that it can write to host directory. Only takes effect when logsCollection is enabled. |
 | defaultCRConfig.presets.platformLogs | object | `{"enabled":false}` | Adds a `logs/platform` pipeline exporting non-tenant logs to `platformExporters.logs`. |
