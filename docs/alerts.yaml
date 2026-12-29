@@ -3,15 +3,20 @@
 # (platformExporters.metrics), and adjust thresholds and severities. What to do when one
 # fires: docs/operations.md, "Find missing data".
 #
-# The counters exist per exporter, i.e. per destination, not per tenant. A counter often
-# appears only with the first loss, which `increase` does not see. That is why the
-# expressions also look for counters that did not exist 10 minutes ago. `(_total)?` is
-# for backends that add this suffix.
+# The counters exist per exporter, not per tenant. A tenant destination with OTLP
+# exporters has 16 of them per signal, one per queue, and each tenant uses one queue. So
+# one dead backend can raise up to 16 alerts per signal. Group them in Alertmanager by
+# `alertname`, not by `exporter`.
+#
+# A counter often appears only with the first loss, which `increase` does not see. That is
+# why the expressions also look for counters that did not exist 10 minutes ago.
+# `(_total)?` is for backends that add this suffix.
 groups:
   - name: hostel
     rules:
       # The label `exporter` names the destination: <type>/tenant-<destination>-<signal>-<name>
-      # or <type>/platform-<signal>-<name>.
+      # or <type>/platform-<signal>-<name>. Tenant OTLP exporters also end in their queue,
+      # .0 to .f; docs/operations.md shows how to find the queue of a tenant.
       - alert: HostelBackendRefusesData
         expr: |
           sum by (exporter) (
@@ -59,7 +64,8 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: "Pushed data on node {{ $labels.node }} is dropped, because its sender is not a known pod."
-      # Early warning, nothing is lost yet.
+      # Early warning, nothing is lost yet. Evaluated per queue: if only one queue of a
+      # destination fills, the backend probably limits one of its tenants.
       - alert: HostelQueueFilling
         expr: |
           max by (exporter, node) (otelcol_exporter_queue_size / otelcol_exporter_queue_capacity) > 0.5

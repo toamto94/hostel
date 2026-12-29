@@ -340,7 +340,7 @@ def firing(verify, alert):
 def test_lost_tenant_data_raises_alerts(verify):
     """The collectors' counters reach the platform backend, and the example alerts see the losses."""
     names = {p["metadata"]["name"] for p in pods("-n", "hostel", "-l", "app.kubernetes.io/component=opentelemetry-collector")}
-    lost = "otlp_http/tenant-dev-metrics-mimir"
+    lost = "otlp_http/tenant-dev-metrics-mimir."  # Ends in the queue of the tenant.
     # Mimir refuses label values of more than 2048 characters.
     body = {"resourceMetrics": [{"scopeMetrics": [{"metrics": [{"name": "hostel_probe_refused", "gauge": {"dataPoints": [
         {"timeUnixNano": "NOW", "asDouble": 1, "attributes": [{"key": "long", "value": {"stringValue": "x" * 3000}}]}]}}]}]}]}
@@ -366,7 +366,7 @@ def test_lost_tenant_data_raises_alerts(verify):
         assert firing(verify, alert) == [], alert
     try:
         kubectl("apply", "-f", "-", stdin=yaml.safe_dump(sender))
-        wait_for(lambda: {"exporter": lost} in firing(verify, "HostelBackendRefusesData"), "no alert for refused data")
+        wait_for(lambda: any(a["exporter"].startswith(lost) for a in firing(verify, "HostelBackendRefusesData")), "no alert for refused data")
     finally:
         kubectl("-n", HOSTILE, "delete", "pod", "refused", "--ignore-not-found", "--wait=false")
 

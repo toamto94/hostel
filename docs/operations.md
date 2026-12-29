@@ -283,12 +283,18 @@ mimirtool rules load alerts.yaml --address=https://mimir-platform.example.com --
 | `HostelQueueFull` | Data was **lost**: too much was waiting for the backend. |
 | `HostelTenantWithoutDestination` | Tenant data is **dropped**, because no entry in `tenantDestinations` matches. |
 | `HostelPushedDataWithoutPod` | Pushed data of an unknown sender is **dropped**. |
-| `HostelQueueFilling` | Nothing is lost yet, but the backend is slow or down. |
+| `HostelQueueFilling` | Nothing is lost yet, but the backend is slow or down, or limits one tenant (only one queue fills). |
 | `HostelCollectorShortOfMemory` | A collector refuses new data. |
 | `HostelCollectorMetricsMissing` | The counters do not arrive, so the other alerts cannot fire. |
 
-The label `exporter` names the destination and signal. The counters do not name the
-tenant or namespace; [Find missing data](#find-missing-data) helps to narrow it down.
+The label `exporter` names the destination, the signal and, for tenant OTLP exporters,
+one of 16 queues (`.0` to `.f`). The counters do not name the tenant or namespace, but
+each tenant uses only one queue, see
+[What does the collector count?](#3-what-does-the-collector-count)
+
+One dead backend can raise up to 16 alerts per tenant destination and signal. To get one
+notification for them, group by `alertname` and not by `exporter` in Alertmanager
+(`group_by: [alertname]`).
 
 Not covered: samples or log lines that a backend rejects in an otherwise successful
 response (`Partial success response` in the collector's log), and an outage of the
