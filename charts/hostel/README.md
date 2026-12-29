@@ -153,20 +153,45 @@ this for busy nodes. The other settings follow from the limit:
 The queue needs no PersistentVolume or StorageClass. It is in `/var/lib/otelcol/queue`
 on the node, next to the read offsets.
 
-- **Free disk:** up to 1000 MiB per log backend on each node, plus about 10%. With one
-  platform backend and three tenant destinations, keep about 4.5 GB free. The space is
-  released when the queue has drained.
+- **Free disk:** up to 1000 MiB per log backend on each node, plus about 10% for the
+  platform backend and 25% for a tenant destination. With one platform backend and
+  three tenant destinations, keep about 5.5 GB free. The space is released when the
+  queue has drained.
 - **Limit:** `collectors.logs.presets.logsCollection.diskQueueMiB`; 0 keeps the queue in
   memory. A `sending_queue.queue_size` in an exporter's `config` replaces the limit for
-  that exporter.
-- **Queue full:** new logs for that backend are dropped and counted in
+  that exporter. Tenants get a sixteenth of the limit each, see below.
+- **Queue full:** new logs for that queue are dropped and counted in
   `otelcol_exporter_enqueue_failed_log_records`. If the disk itself is full, most
   waiting logs are lost, so keep the limit below the free space.
 - **Long outages:** a request is given up after one hour of retries
-  (`retry_on_failure.max_elapsed_time`). Up to 10 requests per backend are retried at a
+  (`retry_on_failure.max_elapsed_time`). Up to 10 requests per queue are retried at a
   time; the others wait without a time limit.
 - **Lost node:** logs that wait on its disk are lost with it.
 - **Renamed or removed exporters** leave their queue file behind. Delete it by hand.
+
+### When one tenant sends too much
+
+The tenants of a destination are spread over 16 queues by a hash of the `tenant`
+variable. A tenant that sends more than the backend accepts fills only its own queue.
+New tenants need no config change. This applies to OTLP exporters;
+`splitTenantQueues: false` goes back to one queue.
+
+- **Shared queues:** two tenants have a 1 in 16 chance of using the same queue, and then
+  still delay each other. The exporter name ends in the queue, the first digit of the
+  MD5: `printf id001 | md5sum | cut -c1` prints `d` for
+  `otlp_http/tenant-dev-dc1-logs-loki.d`. To separate a tenant for good, give it its own
+  entry in `tenantDestinations`, before the others.
+- **Queue size:** the limit is the total, so each queue of a destination has a sixteenth:
+  62.5 MiB of container logs by default. While the backend is down, a tenant that logs
+  1 MB/s on a node loses new logs after about a minute. Raise `diskQueueMiB` if that is
+  too short. Without a `queue_size`, each queue in memory holds 1000 requests.
+- **Rate and series limits** belong in the backend, because the Collector has none per
+  tenant. Loki and Mimir have them. Rejected data (status 429) is retried and waits in
+  the tenant's queue. Mimir drops series above its series limit without a retry.
+- **Order of metrics:** each metrics queue sends one request at a time (`num_consumers: 1`),
+  because Mimir rejects samples that arrive out of order.
+- **Not separated:** the memory of the collector. Metrics and pushed data of one tenant
+  can still fill it, and then data of all tenants is refused.
 
 The `metrics` and `logs` pipelines, which only print a summary with the `debug`
 exporter, are left out when a platform or tenant path replaces them. Give such a
@@ -471,6 +496,7 @@ Design decisions, validation evidence and open work:
 | resourceAttributes | object | `{}` | Default resource attributes applied to every collector pipeline (as a `resource/global` processor) and merged into the Instrumentation CR's `resource.resourceAttributes`. Also added to each collector's and the OpAMP Bridge's own `OTEL_RESOURCE_ATTRIBUTES`; a `k8s.cluster.name` set here takes precedence over `clusterName`. Override per collector via `collectors.<name>.resourceAttributes`. |
 | resourceAttributesAction | string | `"upsert"` | Action of the `resource/global` processor for `resourceAttributes`: `upsert` (default) sets the value on all the telemetry; `insert` sets it only when the telemetry doesn't already have the attribute, as a default. Override per collector via `collectors.<name>.resourceAttributesAction`. |
 | rewriteDeprecatedComponentNames | bool | `true` | Rewrite deprecated component names (e.g. k8sattributes -> k8s_attributes processor, hostmetrics -> host_metrics receiver) in the generated config. Set to false if using older Collector images that do not recognize the new names. |
+| splitTenantQueues | bool | `true` | Spreads the tenants of a destination over 16 queues by a hash of the tenant name, so that a tenant sending too much delays only the tenants in its own queue. Applies to OTLP exporters; their `queue_size` is the total of the 16 queues. |
 | tenantDestinations | list | `[]` | Destinations for tenant data, used by collectors with `presets.tenantMetrics` / `presets.tenantLogs`. The first entry whose `match` (variable: value or list of values; empty matches all) fits the data receives it; tenant data without a match, or matching an entry without exporters for its signal, is dropped and counted by the `debug/tenant-unmatched` exporter. Exporters are listed per signal and become `<type>/tenant-<destination>-<signal>-<name>`; with `tenantHeaders`, `config.auth` and `config.wal` are not supported unless the exporter sets `tenantHeaders: false` (required for exporters without HTTP/gRPC auth, e.g. `kafka`). |
 | tenantHeaders | object | `{"X-Scope-OrgID":"{tenant}"}` | Request headers for tenant data (all signals), as templates over the tenant variables. Each request holds data with a single set of header values. The modifiers `upper` and `lower` change the case, also in `tenantMetadata`. |
 | tenantMetadata | object | `{}` | Request metadata for tenant data (all signals), as templates over the tenant variables, for exporters that read client metadata, e.g. Kafka `logs.topic_from_metadata_key: topic`. |

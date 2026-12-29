@@ -136,6 +136,34 @@ backend never accepts block the queue forever. */}}
 {{- end }}
 
 {{/*
+Whether a tenant exporter is split over several queues: OTLP exporters with a sending
+queue. Copies of other types may not be safe, e.g. of `file` with one path.
+Returns "true" or "". Args: type, exporter (config).
+*/}}
+{{- define "opentelemetry-kube-stack.splitsTenantQueue" -}}
+{{- if and (regexMatch "^otlp(_?http|_grpc)?$" .type) (ne (toString (dig "sending_queue" "enabled" true .exporter)) "false") }}true{{ end }}
+{{- end }}
+
+{{/*
+Divides the `queue_size` of an exporter by 16, so that it stays the total of all its
+queues. A queue must hold at least one batch, or the collector does not start.
+*/}}
+{{- define "opentelemetry-kube-stack.sixteenthOfQueue" -}}
+{{- $exporter := . }}
+{{- $queue := $exporter.sending_queue | default dict }}
+{{- if or (kindIs "float64" $queue.queue_size) (kindIs "int64" $queue.queue_size) (kindIs "int" $queue.queue_size) }}
+{{- $size := max 1 (div (int64 $queue.queue_size) 16) }}
+{{- $sizer := $queue.sizer | default "requests" }}
+{{- $batch := $queue.batch }}
+{{- if and (kindIs "map" $batch) (eq $sizer (dig "sizer" (ternary $sizer "items" (hasKey $queue "sizer")) $batch)) }}
+{{- $size = max $size (min (int64 $queue.queue_size) (dig "min_size" 8192 $batch | int64)) }}
+{{- end }}
+{{- $_ := set $queue "queue_size" $size }}
+{{- end }}
+{{- $exporter | toYaml }}
+{{- end }}
+
+{{/*
 OTTL settings per signal for the platform and tenant paths.
 */}}
 {{- define "opentelemetry-kube-stack.multiTenantSignal" -}}
@@ -377,7 +405,7 @@ Args: collector, values (root values).
 {{- end }}
 {{- end }}
 {{- if and (dig "presets" (printf "tenant%s" (title $signal)) "enabled" false $collector) $hasDestinations }}
-{{- $_ := set $collector "config" (include "opentelemetry-kube-stack.collector.applyTenantConfig" (dict "collector" $collector "signal" $signal "destinations" $values.tenantDestinations "headers" $values.tenantHeaders "metadata" $values.tenantMetadata "tenantNamespaceSelector" $values.tenantNamespaceSelector "tenantNamespaceRegex" $regex) | fromYaml) }}
+{{- $_ := set $collector "config" (include "opentelemetry-kube-stack.collector.applyTenantConfig" (dict "collector" $collector "signal" $signal "destinations" $values.tenantDestinations "headers" $values.tenantHeaders "metadata" $values.tenantMetadata "splitQueues" $values.splitTenantQueues "tenantNamespaceSelector" $values.tenantNamespaceSelector "tenantNamespaceRegex" $regex) | fromYaml) }}
 {{- end }}
 {{- end }}
 {{- $usesDisk := false }}
@@ -598,7 +626,10 @@ Adds the tenant path for a signal (`metrics` or `logs`):
   data to the `routing/tenant-<signal>` connector.
 - `<signal>/tenant-<destination>`: one per `tenantDestinations` entry with
   exporters for the signal (first match wins); splits requests per header value
-  and exports with `tenantHeaders`.
+  and exports with `tenantHeaders`. With `splitTenantQueues`, it hands them to
+  `routing/tenant-<destination>-<signal>` instead, which spreads the tenants by a hash
+  of their name over `<signal>/tenant-<destination>.<0-f>`. Each of these has its own
+  copy of the OTLP exporters and so its own queue; other exporters are shared.
 - `<signal>/tenant-unmatched`: tenant data without a destination (or matching a
   destination without exporters for the signal), counted by a sampled debug
   exporter and dropped.
@@ -647,9 +678,28 @@ Inbound `mt.*` attributes are discarded and the attributes are removed before ex
 {{- if hasPrefix "tenant_header_" $key }}
 {{- fail (printf "tenantMetadata.%s: the prefix 'tenant_header_' is reserved" $key) }}
 {{- end }}
+{{- if eq (lower $key) "tenant_queue" }}
+{{- fail (printf "tenantMetadata.%s: the key 'tenant_queue' is reserved" $key) }}
+{{- end }}
 {{- $_ := set $partitionKeys $key (include "opentelemetry-kube-stack.tenantTemplateExpression" (dict "template" $template "vars" $vars "valuesKey" (printf "tenantMetadata.%s" $key) "attributes" $a)) }}
 {{- end }}
 {{- $metadataKeys := keys $partitionKeys | sortAlpha }}
+{{- /* The first hex digit of the hash names the queue. */}}
+{{- $queueKey := "tenant_queue" }}
+{{- $digits := splitList "" "0123456789abcdef" }}
+{{- $split := false }}
+{{- if .splitQueues }}
+{{- range $destination := .destinations }}
+{{- range $exporter := (get $destination.exporters $signal | default list) }}
+{{- if include "opentelemetry-kube-stack.splitsTenantQueue" (dict "type" $exporter.type "exporter" ($exporter.config | default dict)) }}
+{{- $split = true }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if $split }}
+{{- $_ := set $partitionKeys $queueKey (printf "Substring(MD5(%s[\"mt.tenant\"]), 0, 1)" $a) }}
+{{- end }}
 
 {{- /* Tenant attributes, filter and cleanup. */}}
 {{- $statements := list (printf "delete_matching_keys(%s, \"^mt\\\\.\")" $a) }}
@@ -738,6 +788,42 @@ Inbound `mt.*` attributes are discarded and the attributes are removed before ex
 {{- end }}
 {{- end }}
 {{- $pipeline = printf "%s/tenant-%s" $signal $name }}
+{{- $shared := list }}
+{{- $copied := list }}
+{{- range $exporterName := $exporterNames }}
+{{- $type := splitList "/" $exporterName | first }}
+{{- if and $split (include "opentelemetry-kube-stack.splitsTenantQueue" (dict "type" $type "exporter" (index $config.exporters $exporterName))) }}
+{{- $copied = append $copied $exporterName }}
+{{- else }}
+{{- $shared = append $shared $exporterName }}
+{{- end }}
+{{- end }}
+{{- if $copied }}
+{{- $queueRouting := printf "routing/tenant-%s-%s" $name $signal }}
+{{- $queueRoutes := list }}
+{{- range $digit := $digits }}
+{{- $queuePipeline := printf "%s.%s" $pipeline $digit }}
+{{- $queueExporters := $shared }}
+{{- range $exporterName := $copied }}
+{{- $copy := printf "%s.%s" $exporterName $digit }}
+{{- $copyConfig := include "opentelemetry-kube-stack.sixteenthOfQueue" (deepCopy (index $config.exporters $exporterName)) | fromYaml }}
+{{- if eq $signal "metrics" }}
+{{- /* One request at a time keeps the order of a tenant's samples, which Mimir and
+Prometheus reject out of order by default. The queues still send in parallel. */}}
+{{- $_ := set $copyConfig "sending_queue" (mustMergeOverwrite (dict "num_consumers" 1) ($copyConfig.sending_queue | default dict)) }}
+{{- end }}
+{{- $_ := set $config.exporters $copy $copyConfig }}
+{{- $queueExporters = append $queueExporters $copy }}
+{{- end }}
+{{- $_ := set $pipelines $queuePipeline (dict "receivers" (list $queueRouting) "processors" list "exporters" $queueExporters) }}
+{{- $queueRoutes = append $queueRoutes (dict "condition" (printf "otelcol.client.metadata[\"%s\"][0] == \"%s\"" $queueKey $digit) "pipelines" (list $queuePipeline)) }}
+{{- end }}
+{{- range $exporterName := $copied }}
+{{- $_ := unset $config.exporters $exporterName }}
+{{- end }}
+{{- $_ := set $config "connectors" (mustMergeOverwrite ($config.connectors | default dict) (dict $queueRouting (dict "table" $queueRoutes))) }}
+{{- $exporterNames = list $queueRouting }}
+{{- end }}
 {{- $_ := set $pipelines $pipeline (dict "receivers" (list $routing) "processors" $destinationProcessors "exporters" $exporterNames) }}
 {{- end }}
 {{- $routes = append $routes (dict "context" $s.context "condition" (($conditions | sortAlpha | join " and ") | default "true") "pipelines" (list $pipeline)) }}

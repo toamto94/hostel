@@ -1,4 +1,9 @@
 connectors:
+  routing/tenant-dev-dc1-logs:
+    table:
+    - condition: otelcol.client.metadata["tenant_queue"][0] == "0"
+      pipelines:
+      - logs/tenant-dev-dc1.0
   routing/tenant-logs:
     default_pipelines:
     - logs/tenant-unmatched
@@ -26,14 +31,14 @@ exporters:
       queue_size: 1048576000
       sizer: bytes
       storage: file_storage/queue
-  otlp_http/tenant-dev-dc1-logs-loki:
+  otlp_http/tenant-dev-dc1-logs-loki.0:
     auth:
       authenticator: headers_setter/tenant
     endpoint: http://capture.invalid/dev-dc1
     retry_on_failure:
       max_elapsed_time: 1h
     sending_queue:
-      queue_size: 1048576000
+      queue_size: 65536000
       sizer: bytes
       storage: file_storage/queue
 extensions:
@@ -134,6 +139,7 @@ processors:
     keys:
       tenant_header_0: Concat([log.attributes["mt.g.env"], "/", log.attributes["mt.g.dc"]], "")
       tenant_header_1: log.attributes["mt.tenant"]
+      tenant_queue: Substring(MD5(log.attributes["mt.tenant"]), 0, 1)
   queue_batch:
     batch:
       flush_timeout: 1s
@@ -221,12 +227,18 @@ service:
       - file_log
     logs/tenant-dev-dc1:
       exporters:
-      - otlp_http/tenant-dev-dc1-logs-loki
+      - routing/tenant-dev-dc1-logs
       processors:
       - partitioning/tenant-logs
       - transform/tenant-cleanup-logs
       receivers:
       - routing/tenant-logs
+    logs/tenant-dev-dc1.0:
+      exporters:
+      - otlp_http/tenant-dev-dc1-logs-loki.0
+      processors: []
+      receivers:
+      - routing/tenant-dev-dc1-logs
     logs/tenant-unmatched:
       exporters:
       - debug/tenant-unmatched

@@ -24,7 +24,7 @@ examples use namespaces like `id001-shop-dev-dc1`: tenant `id001`, environment
 - A backend for each destination that accepts OTLP, such as Mimir for metrics and
   Loki for logs. hostel does not install backends.
 - A namespace naming rule that tells tenants apart. Everything else depends on it.
-- About 1.1 GB of free disk per log backend on every node, below `/var/lib/otelcol`.
+- About 1.3 GB of free disk per log backend on every node, below `/var/lib/otelcol`.
   Container logs wait there while a backend is down, see "When a backend is down" in
   the chart README.
 - If the cluster enforces Pod Security Standards, the `hostel` namespace needs the
@@ -348,7 +348,8 @@ curl -s localhost:8888/metrics | grep -v ' 0$' | grep -E \
 ```
 
 Exporters are named `<type>/tenant-<destination>-<signal>-<name>` and
-`<type>/platform-<signal>-<name>`. The numbers cover all pods on the node.
+`<type>/platform-<signal>-<name>`. Tenant OTLP exporters also end in the queue of the
+tenant: `printf id001 | md5sum | cut -c1` prints it for the tenant `id001`. The numbers cover all pods on the node.
 
 | Counter grows | Meaning | What to do |
 | --- | --- | --- |
@@ -375,6 +376,7 @@ kubectl -n hostel logs $C --since=10m |
 | Message | Meaning | What to do |
 | --- | --- | --- |
 | `Exporting failed. Will retry` with `no such host`, `connection refused` or a timeout | The backend cannot be reached. The data waits. A request is dropped after 5 minutes of retries, or after one hour in the `logs` collector. | Check the endpoint, DNS, network policies and the backend. |
+| `Exporting failed. Will retry` with status code 429 | The backend limits this tenant. Its data waits, and is dropped when its queue is full. | Raise the tenant's limit in the backend, or reduce what it sends. |
 | `Dropping data` with status code 401 or 403 | Login or tenant header is missing or wrong. | Check `config.headers` and `tenantHeaders`. |
 | `Dropping data` with status code 404 | The path is wrong. | The endpoint of Mimir and Loki ends in `/otlp`, without `/v1/logs` or `/v1/metrics`. |
 | `Partial success response` | The backend refused some of the data and says why. | Often a limit of the tenant or a sample that is too old. |

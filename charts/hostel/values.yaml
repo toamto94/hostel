@@ -115,6 +115,11 @@ tenantDestinations: []
 #             brokers: [kafka.example.com:9092]
 #             logs: {topic_from_metadata_key: topic}
 
+# -- Spreads the tenants of a destination over 16 queues by a hash of the tenant name,
+# so that a tenant sending too much delays only the tenants in its own queue. Applies
+# to OTLP exporters; their `queue_size` is the total of the 16 queues.
+splitTenantQueues: true
+
 # -- Default resource attributes applied to every collector pipeline (as a
 # `resource/global` processor) and merged into the Instrumentation CR's
 # `resource.resourceAttributes`. Also added to each collector's and the OpAMP
