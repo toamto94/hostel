@@ -561,8 +561,8 @@ collector config unchanged when neither is enabled.
 
 {{/*
 Kubelet's own /metrics endpoint on the local node (e.g. kubelet_volume_stats_*).
-The `metrics_path` label keeps its `up` series distinct from the cAdvisor job,
-which uses the same job name and instance.
+The cAdvisor preset scrapes the same instance and therefore needs another job
+name: Prometheus-compatible backends keep one `target_info` per job and instance.
 */}}
 {{- define "opentelemetry-kube-stack.collector.prometheusKubeletConfig" -}}
 {{- $cfg := dig "presets" "prometheus" "kubelet" (dict) . }}

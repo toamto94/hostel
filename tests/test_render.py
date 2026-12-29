@@ -58,6 +58,14 @@ def test_every_tenant_exporter_sets_tenant_headers(rendered):
             assert exporter["auth"] == {"authenticator": "headers_setter/tenant"}
 
 
+def test_scrape_jobs_do_not_share_a_name(rendered):
+    """Backends keep one `target_info` per job and instance; sharing both gets samples rejected."""
+    receivers = rendered["t-daemon"]["config"]["receivers"]
+    jobs = [job["job_name"] for name, receiver in receivers.items() if name.startswith("prometheus/") for job in receiver["config"]["scrape_configs"]]
+    assert {"kubelet", "cadvisor"} <= set(jobs)
+    assert len(jobs) == len(set(jobs))
+
+
 def test_pod_scrape_keeps_job_without_name_label(rendered):
     """A `replace` rule without a regex sets `job` to "" when the pod has no name label."""
     jobs = rendered["t-daemon"]["config"]["receivers"]["prometheus/pod_annotations"]["config"]["scrape_configs"]
