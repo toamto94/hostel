@@ -91,6 +91,11 @@ does not set `tenantHeaders: false`).
 {{- if and $queueMiB (regexMatch "^otlp(_?http|_grpc)?$" $type) }}
 {{- $exporterConfig = include "opentelemetry-kube-stack.collector.diskQueueExporter" (dict "exporter" $exporterConfig "sizeMiB" $queueMiB) | fromYaml }}
 {{- end }}
+{{- if and (hasSuffix "-metrics" $.kind) (regexMatch "^otlp(_?http|_grpc)?$" $type) (ne (toString (dig "sending_queue" "enabled" true $exporterConfig)) "false") }}
+{{- /* One request at a time keeps the order of samples, which Mimir and Prometheus
+reject out of order by default. The queues of a destination still send in parallel. */}}
+{{- $_ := set $exporterConfig "sending_queue" (mustMergeOverwrite (dict "num_consumers" 1) ($exporterConfig.sending_queue | default dict)) }}
+{{- end }}
 {{- $_ := set $all $exporterName $exporterConfig }}
 {{- $names = append $names $exporterName }}
 {{- end }}
@@ -100,12 +105,26 @@ does not set `tenantHeaders: false`).
 
 {{/*
 Size of the on-disk exporter queues of a collector in MiB, 0 or "" for queues in memory.
-They need the host directory that `storeCheckpoints` mounts.
+They are in the host directory that `storeCheckpoints` mounts, or else in a temporary
+volume of the pod, which needs no root (`temporaryDiskQueue`).
 */}}
 {{- define "opentelemetry-kube-stack.collector.diskQueueMiB" -}}
 {{- $logs := dig "presets" "logsCollection" dict . }}
 {{- if and $logs.enabled $logs.storeCheckpoints }}
 {{- $logs.diskQueueMiB | default 0 }}
+{{- else }}
+{{- include "opentelemetry-kube-stack.collector.temporaryDiskQueueMiB" . }}
+{{- end }}
+{{- end }}
+
+{{/*
+Size of the exporter queues in a temporary volume in MiB, 0 or "" if there is no such
+volume. Collectors with a host directory use that one instead.
+*/}}
+{{- define "opentelemetry-kube-stack.collector.temporaryDiskQueueMiB" -}}
+{{- $presets := .presets | default dict }}
+{{- if not (and (dig "logsCollection" "enabled" false $presets) (dig "logsCollection" "storeCheckpoints" false $presets)) }}
+{{- dig "temporaryDiskQueue" "sizeMiB" 0 $presets }}
 {{- end }}
 {{- end }}
 
@@ -807,11 +826,6 @@ Inbound `mt.*` attributes are discarded and the attributes are removed before ex
 {{- range $exporterName := $copied }}
 {{- $copy := printf "%s.%s" $exporterName $digit }}
 {{- $copyConfig := include "opentelemetry-kube-stack.sixteenthOfQueue" (deepCopy (index $config.exporters $exporterName)) | fromYaml }}
-{{- if eq $signal "metrics" }}
-{{- /* One request at a time keeps the order of a tenant's samples, which Mimir and
-Prometheus reject out of order by default. The queues still send in parallel. */}}
-{{- $_ := set $copyConfig "sending_queue" (mustMergeOverwrite (dict "num_consumers" 1) ($copyConfig.sending_queue | default dict)) }}
-{{- end }}
 {{- $_ := set $config.exporters $copy $copyConfig }}
 {{- $queueExporters = append $queueExporters $copy }}
 {{- end }}

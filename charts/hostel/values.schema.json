@@ -1423,6 +1423,17 @@
                 }
               }
             },
+            "temporaryDiskQueue": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "sizeMiB": {
+                  "description": "Size limit per backend and signal, in MiB, of the exporter queues in a temporary volume; 0 keeps them in memory.",
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            },
             "logsCollection": {
               "type": "object",
               "additionalProperties": false,

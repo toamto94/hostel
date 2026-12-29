@@ -48,25 +48,62 @@ exporters:
     verbosity: basic
   otlp_http/platform-logs-central:
     endpoint: http://capture.invalid/platform
+    retry_on_failure:
+      max_elapsed_time: 1h
+    sending_queue:
+      queue_size: 209715200
+      sizer: bytes
+      storage: file_storage/queue
   otlp_http/platform-metrics-central:
     endpoint: http://capture.invalid/platform
+    retry_on_failure:
+      max_elapsed_time: 1h
+    sending_queue:
+      num_consumers: 1
+      queue_size: 209715200
+      sizer: bytes
+      storage: file_storage/queue
   otlp_http/tenant-dev-dc1-logs-loki.0:
     auth:
       authenticator: headers_setter/tenant
     endpoint: http://capture.invalid/dev-dc1
+    retry_on_failure:
+      max_elapsed_time: 1h
+    sending_queue:
+      queue_size: 13107200
+      sizer: bytes
+      storage: file_storage/queue
   otlp_http/tenant-dev-dc1-metrics-mimir.0:
     auth:
       authenticator: headers_setter/tenant
     endpoint: http://capture.invalid/dev-dc1
+    retry_on_failure:
+      max_elapsed_time: 1h
     sending_queue:
       num_consumers: 1
+      queue_size: 13107200
+      sizer: bytes
+      storage: file_storage/queue
   otlp_http/tenant-prod-dc1-metrics-mimir.0:
     auth:
       authenticator: headers_setter/tenant
     endpoint: http://capture.invalid/prod-dc1
+    retry_on_failure:
+      max_elapsed_time: 1h
     sending_queue:
       num_consumers: 1
+      queue_size: 13107200
+      sizer: bytes
+      storage: file_storage/queue
 extensions:
+  file_storage/queue:
+    compaction:
+      cleanup_on_start: true
+      directory: /var/lib/otelcol/queue
+      on_rebound: true
+    create_directory: true
+    directory: /var/lib/otelcol/queue
+    fsync: true
   headers_setter/tenant:
     headers:
     - action: upsert
@@ -562,6 +599,7 @@ service:
   extensions:
   - k8s_leader_elector/k8s_objects
   - headers_setter/tenant
+  - file_storage/queue
   pipelines:
     logs/platform:
       exporters:
