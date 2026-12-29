@@ -3,6 +3,18 @@
 This file was modified for hostel. The sections with versions below come from the
 upstream opentelemetry-kube-stack chart (see NOTICE).
 
+## hostel: own scrape jobs cannot choose a tenant
+
+This affects you only if you added Prometheus receivers, use `scrape_configs_file`, or
+configured `targetAllocator` or `platformMonitors`.
+
+- Series whose `namespace` label names a tenant are dropped if the scraped pod is not in a
+  tenant namespace. **Your own kube-state-metrics or cAdvisor job stops feeding tenants**
+  until you list its receiver in `collectors.daemon.presets.tenantMetrics.trustedReceivers`.
+- Monitors in tenant namespaces are no longer scraped by your own target allocator setup.
+  Tenants can annotate their pods with `prometheus.io/scrape: "true"` instead.
+- Labels that start with `k8s.` are removed from scraped metrics.
+
 ## hostel: queues of the daemon collector on disk
 
 - Metrics, pushed data and events that wait for an OTLP backend are now in a temporary

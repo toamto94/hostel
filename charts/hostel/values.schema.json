@@ -1400,6 +1400,13 @@
                 "enabled": {
                   "description": "Adds the tenant metrics pipelines exporting to `tenantDestinations` with `tenantHeaders`.",
                   "type": "boolean"
+                },
+                "trustedReceivers": {
+                  "description": "Prometheus receivers whose `namespace` label may assign a series to a tenant.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
                 }
               }
             },

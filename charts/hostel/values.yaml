@@ -619,6 +619,10 @@ defaultCRConfig:
     # -- Adds the tenant metrics pipelines exporting to `tenantDestinations`.
     tenantMetrics:
       enabled: false
+      # -- Prometheus receivers of own scrape jobs whose `namespace` label may assign a
+      # series to a tenant, e.g. `prometheus/my-ksm` for an own kube-state-metrics. List
+      # only jobs that no app can write to. The chart's own jobs need no entry.
+      trustedReceivers: []
     # -- Adds a `logs/platform` pipeline exporting non-tenant logs to `platformExporters.logs`.
     platformLogs:
       enabled: false

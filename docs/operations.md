@@ -368,6 +368,7 @@ tenant: `printf id001 | md5sum | cut -c1` prints it for the tenant `id001`. The 
 | `exporter_enqueue_failed_*` | The queue is full and data was **dropped**. | Fix the backend, see "Overload" in the chart README. |
 | `receiver_refused_*` | The collector is short of memory. | See "Overload" in the chart README. |
 | `processor_filter_*` with `unattributed` in `filter` | Pushed data without a known pod was **dropped**. | See [Pushed data](#pushed-data-otlp). |
+| `processor_filter_*` with `filter/claimed-namespace-metrics` | An own scrape job or a monitor delivered metrics whose `namespace` label names a tenant, and they were **dropped**. | If the job may do that, see "Own scrape jobs" in the chart README. |
 | `processor_filter_*` with `filter/tenant-*` or `filter/platform-*` | Normal: each path skips the data of the other one. | Nothing. |
 
 ### 4. What does the collector log?

@@ -158,6 +158,9 @@ def documents(result, kind):
     return [d for d in yaml.safe_load_all(result.stdout) if d and d["kind"] == kind]
 
 
+K8S_LABELDROP = {"action": "labeldrop", "regex": r"k8s\..+"}
+
+
 def test_platform_monitors_are_off_by_default():
     result = helm_template(VALUES)
     assert documents(result, "ValidatingAdmissionPolicy") == []
@@ -189,6 +192,7 @@ def test_platform_monitors_exclude_tenants(tmp_path, selector, tenants, others):
     cel = json.loads(re.search(r'matches\(("(?:[^"\\]|\\.)*")\)', validation["expression"])[1])
     [scrape_class] = custom_resources["scrapeClasses"]
     assert scrape_class["default"] is True
+    assert scrape_class["metricRelabelings"] == [K8S_LABELDROP]
     extract, drop = scrape_class["relabelings"]
     for namespace in tenants + others:
         # A monitor name that looks like a tenant namespace must not matter.
@@ -332,6 +336,26 @@ def test_log_queue_can_stay_in_memory(tmp_path, preset):
     assert not [n for n, e in config["exporters"].items() if "sending_queue" in e or "retry_on_failure" in e]
 
 
+def test_own_target_allocator_ignores_monitors_of_tenants(tmp_path):
+    allocator = {"enabled": True, "prometheusCR": {"enabled": True, "serviceMonitorSelector": {}}}
+    overlay = {"collectors": {"daemon": {"targetAllocator": allocator}}}
+    [scrape_class] = collectors(helm_template(VALUES, values=overlay, tmp_path=tmp_path))["t-daemon"]["targetAllocator"]["prometheusCR"]["scrapeClasses"]
+    assert scrape_class["default"] is True
+    assert scrape_class["metricRelabelings"] == [K8S_LABELDROP]
+    extract, drop = scrape_class["relabelings"]
+    for job in ("podMonitor/id001-shop-dev-dc1/a/0", "probe/id001-shop-dev-dc1/a", "scrapeConfig/id001-shop-dev-dc1/a"):
+        assert re.fullmatch(drop["regex"], re.fullmatch(extract["regex"], job)[1]) and drop["action"] == "drop"
+    assert not re.fullmatch(drop["regex"], "monitoring")
+
+
+def test_own_scrape_jobs_are_only_checked_with_a_tenant_pattern(tmp_path):
+    job = {"job_name": "a", "static_configs": [{"targets": ["a.invalid:1"]}]}
+    config = {"receivers": {"prometheus/own": {"config": {"scrape_configs": [job]}}}, "service": {"pipelines": {"metrics": {"receivers": ["prometheus/own"]}}}}
+    rendered = collectors(helm_template(values={"collectors": {"daemon": {"config": config}}}, tmp_path=tmp_path))["t-daemon"]["config"]
+    assert rendered["receivers"]["prometheus/own"]["config"]["scrape_configs"] == [job]
+    assert "metrics/scraped" not in rendered["service"]["pipelines"]
+
+
 @pytest.mark.parametrize("deny", [True, False])
 def test_own_target_allocator_can_deny_file_access(tmp_path, deny):
     """Without `platformMonitors`, the setting is up to the user."""
@@ -361,6 +385,7 @@ def test_platform_monitors_always_deny_file_access(tmp_path):
         ({"tenantNamespaceSelector": {"nearMiss": {"pattern": "id.*", "action": "nope"}}}, "nearMiss/action"),
         ({"tenantNamespaceSelector": {"nearMiss": {"pattern": "id.*"}}, "platformExporters": {"metrics": [], "logs": []}}, "nearMiss.pattern requires platformExporters"),
         ({"tenantNamespaceSelector": {"pattern": "", "nearMiss": {"pattern": "id.*"}}}, "nearMiss.pattern requires tenantNamespaceSelector.pattern"),
+        ({"collectors": {"daemon": {"presets": {"tenantMetrics": {"trustedReceivers": ["prometheus/nope"]}}}}}, "'prometheus/nope' is not a receiver of the metrics pipeline"),
         ({"tenantHeaders": {"X-Scope-OrgID": "{nope}"}}, "unknown variable {nope}"),
         ({"tenantHeaders": {"X-Scope-OrgID": "{nope|upper}"}}, "unknown variable {nope}"),
         ({"tenantHeaders": {"X-Scope-OrgID": "{tenant}-{env|uper}"}}, "tenantHeaders.X-Scope-OrgID: unknown modifier 'uper' in {env|uper}; available: lower, upper"),
