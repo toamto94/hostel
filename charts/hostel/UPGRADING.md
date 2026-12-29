@@ -2,6 +2,15 @@
 
 The sections with versions below come from the upstream chart.
 
+## hostel: no more collector pod on other data
+
+- The collector's own `k8s.pod.name`, `k8s.pod.ip` and `k8s.namespace.name` are no
+  longer added to data that lacks them. Adjust queries that select node exporter,
+  kubelet or cAdvisor `target_info` by pod or namespace, or Kubernetes events by the
+  collector's pod or node.
+- `resource_detection` uses `env.attributes`, which old Collector images reject. The
+  default image supports it.
+
 ## hostel: resource limits and `queue_batch`
 
 - `collectors.daemon` and `collectors.logs` now set `resources`, which take
