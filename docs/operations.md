@@ -373,6 +373,7 @@ tenant: `printf id001 | md5sum | cut -c1` prints it for the tenant `id001`. The 
 | `receiver_refused_*` | The collector is short of memory. | See "Overload" in the chart README. |
 | `processor_filter_*` with `unattributed` in `filter` | Pushed data without a known pod was **dropped**. | See [Pushed data](#pushed-data-otlp). |
 | `processor_filter_*` with `filter/claimed-namespace-metrics` | An own scrape job or a monitor delivered metrics whose `namespace` label names a tenant, and they were **dropped**. | If the job may do that, see "Own scrape jobs" in the chart README. |
+| `processor_filter_*` with `filter/old-events` | Normal after a restart: events that were already sent. | See [Kubernetes events](#kubernetes-events). |
 | `processor_filter_*` with `filter/tenant-*` or `filter/platform-*` | Normal: each path skips the data of the other one. | Nothing. |
 
 ### 4. What does the collector log?
@@ -430,6 +431,17 @@ chart README. In tenant namespaces, use the annotations.
 - Only stdout and stderr are collected, not files inside the container.
 - Lines written before hostel was installed on the node are not read.
 - hostel leaves out the log lines of its own `logs` collector.
+
+### Kubernetes events
+
+One `daemon` collector reads the events of the whole cluster. When it stops, another one takes
+over within about 25 seconds and first sends the events of the last 30 seconds again.
+
+- So events from shortly before a restart can be stored twice. Both copies have the same
+  `metadata.uid` and `metadata.resourceVersion`.
+- Events are missing if no collector could take over for more than 30 seconds, for example
+  while the only node restarts.
+- Events are also missing if the clock of that collector's node is more than 30 seconds ahead.
 
 ### Still stuck?
 

@@ -117,6 +117,11 @@ extensions:
     lease_name: k8s.objects.receiver.opentelemetry.io
     lease_namespace: obs
 processors:
+  filter/old-events:
+    error_mode: ignore
+    log_conditions:
+    - conditions:
+      - scope.name == "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/k8sobjectsreceiver" and log.attributes["k8s.resource.name"] == "events" and IsMap(log.body) and log.body["type"] == "ADDED" and not (log.body["object"]["metadata"]["creationTimestamp"] != nil and log.body["object"]["metadata"]["creationTimestamp"] >= FormatTime(Now() - Duration("30s"), "%Y-%m-%dT%H:%M:%SZ")) and not (log.body["object"]["deprecatedLastTimestamp"] != nil and log.body["object"]["deprecatedLastTimestamp"] >= FormatTime(Now() - Duration("30s"), "%Y-%m-%dT%H:%M:%SZ")) and not (log.body["object"]["series"]["lastObservedTime"] != nil and log.body["object"]["series"]["lastObservedTime"] >= FormatTime(Now() - Duration("30s"), "%Y-%m-%dT%H:%M:%SZ"))
   filter/platform-logs:
     error_mode: ignore
     log_conditions:
@@ -379,6 +384,7 @@ receivers:
       group: events.k8s.io
       mode: watch
       name: events
+      resource_version: '00'
   otlp:
     protocols:
       grpc:
@@ -610,6 +616,7 @@ service:
       - k8s_attributes/connection
       - transform/pushed-namespace-logs
       - filter/platform-unattributed-logs
+      - filter/old-events
       - k8s_attributes
       - resource_detection/env
       - transform/objects-node
@@ -629,6 +636,7 @@ service:
       - k8s_attributes/connection
       - transform/pushed-namespace-logs
       - filter/tenant-unattributed-logs
+      - filter/old-events
       - k8s_attributes
       - resource_detection/env
       - transform/objects-node

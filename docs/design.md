@@ -351,6 +351,9 @@ Sources:
 - Kubernetes events: `k8s_objects` (watch `events.k8s.io`) on the daemon with
   leader election; the receiver sets resource `k8s.namespace.name` to the
   object namespace (`receiver/k8sobjectsreceiver/unstructured_to_logdata.go`).
+  A new leader starts up to about 25 s after the old one stopped, so its watch begins with
+  the events that still exist (`resource_version: "00"`) and `filter/old-events` drops
+  those older than 30 s. Some events from before the stop are therefore stored twice.
 - OTLP logs pushed to the daemon; namespace from `k8s_attributes` (see open
   risk on OTLP attribution).
 
