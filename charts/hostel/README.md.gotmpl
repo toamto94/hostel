@@ -76,10 +76,13 @@ tenantDestinations:
 ```
 
 ```console
-git clone https://github.com/toamto94/hostel.git
-helm install hostel hostel/charts/hostel \
-  --namespace hostel --create-namespace -f values.yaml
+helm install hostel oci://ghcr.io/toamto94/charts/hostel \
+  --version {{ template "chart.version" . }} --namespace hostel --create-namespace -f values.yaml
 ```
+
+Published versions: [releases](https://github.com/toamto94/hostel/releases). To
+install an unreleased state, clone the repository and use the path
+`charts/hostel` instead of the `oci://` address, without `--version`.
 
 More examples (one destination per environment and datacenter, Kafka topic
 per tenant) are in the comments of `values.yaml`.

@@ -76,10 +76,13 @@ tenantDestinations:
 ```
 
 ```console
-git clone https://github.com/toamto94/hostel.git
-helm install hostel hostel/charts/hostel \
-  --namespace hostel --create-namespace -f values.yaml
+helm install hostel oci://ghcr.io/toamto94/charts/hostel \
+  --version 0.1.0 --namespace hostel --create-namespace -f values.yaml
 ```
+
+Published versions: [releases](https://github.com/toamto94/hostel/releases). To
+install an unreleased state, clone the repository and use the path
+`charts/hostel` instead of the `oci://` address, without `--version`.
 
 More examples (one destination per environment and datacenter, Kafka topic
 per tenant) are in the comments of `values.yaml`.
@@ -449,7 +452,7 @@ Design decisions, validation evidence and open work:
 | tenantDestinations | list | `[]` | Destinations for tenant data, used by collectors with `presets.tenantMetrics` / `presets.tenantLogs`. The first entry whose `match` (variable: value or list of values; empty matches all) fits the data receives it; tenant data without a match, or matching an entry without exporters for its signal, is dropped and counted by the `debug/tenant-unmatched` exporter. Exporters are listed per signal and become `<type>/tenant-<destination>-<signal>-<name>`; with `tenantHeaders`, `config.auth` and `config.wal` are not supported unless the exporter sets `tenantHeaders: false` (required for exporters without HTTP/gRPC auth, e.g. `kafka`). |
 | tenantHeaders | object | `{"X-Scope-OrgID":"{tenant}"}` | Request headers for tenant data (all signals), as templates over the tenant variables. Each request holds data with a single set of header values. |
 | tenantMetadata | object | `{}` | Request metadata for tenant data (all signals), as templates over the tenant variables, for exporters that read client metadata, e.g. Kafka `logs.topic_from_metadata_key: topic`. |
-| tenantNamespaceSelector | object | `{"matchType":"prefix","pattern":""}` | Select tenant namespaces by prefix or regex; an empty pattern disables selection. A regex must match the whole namespace name. Named groups become variables for `tenantHeaders` and `tenantDestinations`, together with `{namespace}` and `{tenant}` (the group `tenant`, otherwise the namespace name). |
+| tenantNamespaceSelector | object | `{"matchType":"prefix","pattern":""}` | Select tenant namespaces by prefix or regex; an empty pattern disables selection. A regex must match the whole namespace name. Named groups become variables for `tenantHeaders` and `tenantDestinations`, together with `{namespace}` and `{tenant}` (the group `tenant`, otherwise the namespace name). Use each group name only once. |
 
 ## License
 

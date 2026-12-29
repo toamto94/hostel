@@ -82,6 +82,24 @@ CI runs the same command (`.github/workflows/tests.yaml`).
 `HOSTEL_E2E=1 python -m pytest tests/e2e`; CI: `.github/workflows/e2e.yaml`).
 Known chart bugs are marked `xfail`; remove the mark together with the fix.
 
+## Releasing
+
+Only Tom decides on a release; agents do not start the workflow without his
+explicit go-ahead. Merging never publishes anything.
+
+1. In a pull request, set `version` in `charts/hostel/Chart.yaml` (semantic
+   versioning; before 1.0 a breaking change raises the minor version), regenerate
+   the chart README, update `VERSION` in `docs/operations.md` and complete
+   `UPGRADING.md`. The first release uses the existing `0.1.0`.
+2. After the merge, wait until `tests` and `e2e` have passed on `main`.
+3. Start the `release` workflow on `main` (Actions > release > Run workflow) and
+   enter the version. It pushes the chart to `oci://ghcr.io/toamto94/charts/hostel`
+   and creates the tag `v<version>` with a GitHub release.
+4. First release only: check that the package is public (package settings > Change
+   visibility), because the documented defaults differ. This cannot be undone.
+
+A published version is never replaced; publish a new one instead.
+
 ## Upstream updates
 
 Run `hack/sync-upstream.sh <upstream-chart-version>` from a clean `main`,
