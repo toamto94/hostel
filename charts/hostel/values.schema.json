@@ -4859,6 +4859,21 @@
         }
       }
     },
+    "platformMonitors": {
+      "description": "Scrapes ServiceMonitors that carry `label` and rejects the label in tenant namespaces.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "label": {
+          "description": "Label as `key=value`.",
+          "type": "string",
+          "pattern": "^([a-z0-9.-]+/)?[A-Za-z0-9]([A-Za-z0-9_.-]*[A-Za-z0-9])?=[A-Za-z0-9]([A-Za-z0-9_.-]*[A-Za-z0-9])?$"
+        }
+      }
+    },
     "platformExporters": {
       "description": "Static exporters per signal for data outside tenant namespaces. An empty list disables the signal's platform pipeline.",
       "type": "object",

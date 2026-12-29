@@ -31,3 +31,6 @@ tenantDestinations:
     exporters:
       metrics: [{name: mimir, type: otlp_http, endpoint: "http://mimir-prod.backends.svc.cluster.local:8080/otlp"}]
       logs: [{name: loki, type: otlp_http, endpoint: "http://loki-prod.backends.svc.cluster.local:3100/otlp"}]
+# Teams running platform apps add ServiceMonitors with the label hostel.io/scrape=platform.
+platformMonitors:
+  enabled: true

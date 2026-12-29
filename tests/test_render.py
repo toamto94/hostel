@@ -1,4 +1,5 @@
 """Checks on `helm template` output: samples render, bad input fails, config is unchanged."""
+import json
 import os
 import re
 
@@ -103,6 +104,64 @@ def test_go_memory_limit_follows_the_container_limit(tmp_path, daemon, expected)
     assert [e["value"] for e in spec["env"] if e["name"] == "GOMEMLIMIT"] == expected
 
 
+MONITORS = {"platformMonitors": {"enabled": True}}
+
+
+def documents(result, kind):
+    assert result.returncode == 0, result.stderr
+    return [d for d in yaml.safe_load_all(result.stdout) if d and d["kind"] == kind]
+
+
+def test_platform_monitors_are_off_by_default():
+    result = helm_template(VALUES)
+    assert documents(result, "ValidatingAdmissionPolicy") == []
+    assert "targetAllocator" not in collectors(result)["t-daemon"]
+
+
+@pytest.mark.parametrize(
+    "selector, tenants, others",
+    [
+        ({"matchType": "regex", "pattern": r"id[0-9]{3}-.+-(dev|prod)"}, ["id001-shop-dev"], ["infra", "xid001-shop-dev", "id001-shop-dev2"]),
+        ({"matchType": "prefix", "pattern": "team.a-"}, ["team.a-", "team.a-shop"], ["teamxa-shop", "my-team.a-shop"]),
+    ],
+)
+def test_platform_monitors_exclude_tenants(tmp_path, selector, tenants, others):
+    """The admission policy and the scrape rules use the same namespaces as the routing."""
+    values = {**MONITORS, "tenantNamespaceSelector": selector, "platformExporters": {"metrics": [EXPORTER]}}
+    result = helm_template(values=values, tmp_path=tmp_path)
+    allocator = collectors(result)["t-daemon"]["targetAllocator"]
+    assert allocator["allocationStrategy"] == "per-node"
+    custom_resources = allocator["prometheusCR"]
+    assert custom_resources["serviceMonitorSelector"] == {"matchLabels": {"hostel.io/scrape": "platform"}}
+    assert custom_resources["denyFSAccessThroughSMs"] is True
+    assert "targetAllocator" not in collectors(result)["t-logs"]
+
+    [policy] = documents(result, "ValidatingAdmissionPolicy")
+    [binding] = documents(result, "ValidatingAdmissionPolicyBinding")
+    assert binding["spec"]["policyName"] == policy["metadata"]["name"]
+    [validation] = policy["spec"]["validations"]
+    cel = json.loads(re.search(r'matches\(("(?:[^"\\]|\\.)*")\)', validation["expression"])[1])
+    [scrape_class] = custom_resources["scrapeClasses"]
+    assert scrape_class["default"] is True
+    extract, drop = scrape_class["relabelings"]
+    for namespace in tenants + others:
+        # A monitor name that looks like a tenant namespace must not matter.
+        job = f"serviceMonitor/{namespace}/id001-shop-dev/0"
+        extracted = re.fullmatch(extract["regex"], job)[1]
+        assert bool(re.fullmatch(drop["regex"], extracted)) == (namespace in tenants), namespace
+        assert bool(re.search(cel, namespace)) == (namespace in tenants), namespace
+
+
+def test_platform_monitors_keep_target_allocator_settings(tmp_path):
+    allocator = {"replicas": 2, "allocationStrategy": "consistent-hashing", "prometheusCR": {"scrapeInterval": "60s"}}
+    overlay = {"platformMonitors": {"enabled": True, "label": "a/b=c"}, "collectors": {"daemon": {"targetAllocator": allocator}}}
+    rendered = collectors(helm_template(VALUES, values=overlay, tmp_path=tmp_path))["t-daemon"]["targetAllocator"]
+    assert rendered["replicas"] == 2
+    assert rendered["allocationStrategy"] == "consistent-hashing"
+    assert rendered["prometheusCR"]["scrapeInterval"] == "60s"
+    assert rendered["prometheusCR"]["serviceMonitorSelector"] == {"matchLabels": {"a/b": "c"}}
+
+
 @pytest.mark.parametrize(
     "overlay, message",
     [
@@ -117,6 +176,11 @@ def test_go_memory_limit_follows_the_container_limit(tmp_path, daemon, expected)
         ({"tenantDestinations": [{"name": "a", "exporters": {"logs": []}}]}, "at least one exporter"),
         ({"tenantDestinations": [{"name": "a", "exporters": {"logs": [{**EXPORTER, "config": {"auth": {"authenticator": "x"}}}]}}]}, "config.auth is not supported"),
         ({"platformExporters": {"logs": [EXPORTER, EXPORTER]}}, "duplicate exporter"),
+        ({**MONITORS, "tenantNamespaceSelector": {"pattern": ""}, "platformExporters": {"metrics": [], "logs": []}, "tenantDestinations": []}, "platformMonitors.enabled requires tenantNamespaceSelector.pattern"),
+        ({**MONITORS, "platformExporters": {"metrics": []}}, "platformMonitors.enabled requires platformExporters.metrics"),
+        ({**MONITORS, "collectors": {"daemon": {"presets": {"platformMetrics": {"enabled": False}}}}}, "exactly one collector"),
+        ({**MONITORS, "collectors": {"daemon": {"targetAllocator": {"prometheusCR": {"serviceMonitorSelector": {}}}}}}, "cannot be combined with platformMonitors.enabled"),
+        ({"platformMonitors": {"label": "no-value"}}, "platformMonitors/label"),
     ],
 )
 def test_invalid_values_fail(tmp_path, overlay, message):

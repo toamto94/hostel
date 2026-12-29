@@ -625,3 +625,57 @@ receivers:
               regex: Running
               action: keep
 {{- end }}
+
+{{/*
+Returns the `platformMonitors.label` ("key=value") as a map with `key` and `value`.
+*/}}
+{{- define "opentelemetry-kube-stack.platformMonitorsLabel" -}}
+{{- $parts := splitList "=" .label }}
+{{- dict "key" (index $parts 0) "value" (index $parts 1) | toYaml }}
+{{- end }}
+
+{{/*
+`platformMonitors`: adds a target allocator that picks up ServiceMonitors with the
+platform label to the collector with `presets.platformMetrics`. Returns the
+collector. Args: collector (merged), values (root values).
+The admission policy in `platform-monitors.yaml` rejects the label in tenant
+namespaces. It does not see monitors that existed before it, and Helm creates it
+after the collector, so the default scrape class also drops all targets of monitors
+from tenant namespaces. Its rules run before those of the monitor, and a monitor
+cannot name another class, because there is none. `__tmp_prometheus_job_name` is set
+by the Prometheus Operator library to "<kind>/<namespace>/<name>/<index>" of the
+monitor; `job` is already the service name at that point.
+*/}}
+{{- define "opentelemetry-kube-stack.collector.applyPlatformMonitors" -}}
+{{- $collector := .collector }}
+{{- $monitors := .values.platformMonitors | default dict }}
+{{- if and $monitors.enabled (dig "presets" "platformMetrics" "enabled" false $collector) }}
+{{- if hasKey (dig "targetAllocator" "prometheusCR" dict $collector) "serviceMonitorSelector" }}
+{{- fail (printf "collector %q: targetAllocator.prometheusCR.serviceMonitorSelector cannot be combined with platformMonitors.enabled, which sets it from platformMonitors.label" ($collector.suffix | default "unnamed")) }}
+{{- end }}
+{{- $label := include "opentelemetry-kube-stack.platformMonitorsLabel" $monitors | fromYaml }}
+{{- $regex := include "opentelemetry-kube-stack.tenantNamespaceRegex" .values }}
+{{- /* Prometheus matches the whole string. */}}
+{{- if ne (dig "matchType" "prefix" (.values.tenantNamespaceSelector | default dict)) "regex" }}
+{{- $regex = printf "%s.*" $regex }}
+{{- end }}
+{{- $scrapeClass := dict "name" "platform-monitors" "default" true "relabelings" (list
+  (dict "sourceLabels" (list "__tmp_prometheus_job_name") "regex" "[^/]+/([^/]+)/.+" "targetLabel" "__tmp_monitor_namespace")
+  (dict "sourceLabels" (list "__tmp_monitor_namespace") "regex" $regex "action" "drop")
+) }}
+{{- $defaults := dict }}
+{{- if eq ($collector.mode | default "deployment") "daemonset" }}
+{{- $_ := set $defaults "allocationStrategy" "per-node" }}
+{{- end }}
+{{- $_ := set $collector "targetAllocator" (mustMergeOverwrite $defaults (deepCopy ($collector.targetAllocator | default dict)) (dict
+  "enabled" true
+  "prometheusCR" (dict
+    "enabled" true
+    "serviceMonitorSelector" (dict "matchLabels" (dict $label.key $label.value))
+    "denyFSAccessThroughSMs" true
+    "scrapeClasses" (list $scrapeClass)
+  )
+)) }}
+{{- end }}
+{{- $collector | toYaml }}
+{{- end }}
