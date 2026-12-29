@@ -26,7 +26,7 @@ dependencies:
 description: Multi-tenant logs and metrics for Kubernetes, based on the upstream
   opentelemetry-kube-stack chart.
 home: https://github.com/toamto94/hostel
-icon: https://raw.githubusercontent.com/cncf/artwork/a718fa97fffec1b9fd14147682e9e3ac0c8817cb/projects/opentelemetry/icon/color/opentelemetry-icon-color.png
+icon: https://raw.githubusercontent.com/toamto94/hostel/main/docs/logo/hostel-icon.png
 maintainers:
 - name: Tom
 name: hostel
