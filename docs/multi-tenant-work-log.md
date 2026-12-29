@@ -18,15 +18,15 @@ per tenant), `tenantDestinations` with per-signal exporters and per-exporter
 chart bugs found by the first cluster run and tenant spoofing (done, see session
 history); 3. resource hardening (done, see session history); 4. per-tenant
 isolation: container logs wait on disk while a backend is down (done, see session
-history); metrics and pushed data still share the memory of the daemon. Later, optional step 2 of the tenant
+history); metrics and pushed data still share the memory of the daemon. The chart is ready to publish, the first
+release waits for Tom (see "Releasing" in `AGENTS.md`). Later, optional step 2 of the tenant
 model: a controller as dynamic source of `tenantDestinations`.
 
 **Gaps found by the controller-design comparison (see session history):**
 header values cannot change case (e.g. backends expecting an uppercase tenant
 code). Tenant-written monitors are not supported (low priority, Tom 2026-12-29).
 
-**Known gaps to decide:** a regex reusing a group name across alternatives
-is accepted but yields wrong (empty) variables; namespaces that do not fully
+**Known gaps to decide:** namespaces that do not fully
 match the selector go to the platform backend (a separate guard selector was
 offered, not decided).
 
@@ -225,7 +225,7 @@ component support still need to be verified.
 
 | Decision | What must be established |
 | --- | --- |
-| Namespace selector | Applied to platform and tenant metrics and logs. Decide: reject or support duplicate group names; optional guard selector for near-miss names |
+| Namespace selector | Applied to platform and tenant metrics and logs. Duplicate group names fail the render. Decide: optional guard selector for near-miss names |
 | Tenant identity | Namespace ownership model; authoritative mapping; protected metadata; handling of spoofed identity in application telemetry |
 | Destinations | Decided for metrics and logs: tenant headers, endpoints per `tenantDestinations` with per-signal exporters. Platform path not routable by dimensions yet |
 | Unknown identity | Policy for absent, invalid, deleted, or unmapped tenant metadata; no accidental fallback into another tenant |
@@ -445,8 +445,8 @@ Weaknesses, in priority order:
    OTLP senders (fixed on 2026-12-28); upstream collector ClusterRole
    reads Secrets; kubelet scrapes use `insecure_skip_verify` (both reviewed on
    2026-12-29, see session history).
-6. Small items: duplicate named groups across regex alternatives (see "Resume
-   here"); no user-facing getting-started documentation.
+6. Small items: duplicate named groups across regex alternatives (rejected
+   since 2026-12-29); no user-facing getting-started documentation.
 
 ## Adding processors
 
@@ -751,6 +751,8 @@ These are design criteria to confirm, not implemented guarantees.
   (several naming conventions) compiles, but OTTL `ExtractPatterns` lets the
   last group of that name win, even when empty. The chart does not reject this
   yet; decide between failing on duplicate names or supporting them.
+  (Rejected since 2026-12-29: `tenantNamespaceRegex` fails the render, covered by
+  `tests/test_render.py`; render and routing tests pass.)
 
 ### 2026-12-27 - Logs path
 
@@ -1239,6 +1241,25 @@ Assessment (asked by Tom: which approach is better):
   `serverTLSBootstrap` and approved certificates (all targets up), and with a wrong CA
   (`x509: certificate signed by unknown authority`). Not tested: managed clusters,
   OpenShift, Kubernetes before 1.33, `k8s_observer`.
+
+### 2026-12-29 - Release workflow
+
+- `.github/workflows/release.yaml` packages the chart, pushes it to
+  `oci://ghcr.io/toamto94/charts/hostel` and creates a tag with a GitHub release. The
+  `charts/` part of the address leaves `ghcr.io/toamto94/hostel` free for an image.
+- It is started by hand only. A tag or a version change as trigger was rejected,
+  because publishing must stay a separate decision and cannot be fully undone.
+- It stops unless it runs on `main`, the entered version equals `Chart.yaml`, the
+  version is new, and `tests` and `e2e` have passed for exactly this commit.
+- The installation docs use the published address. It works from the first release on.
+- GitHub's docs disagree on whether a package first created by a workflow is private
+  or takes the visibility of the repository. So treat the first run as public.
+- Not included: signing or provenance of the chart, a listing on Artifact Hub.
+- Validated: `actionlint`; the check step against the real runs on `main` (passes for the
+  current commit; refuses another branch, a wrong version, a commit without passed
+  tests, and with a stubbed answer an existing tag); package, push, refused second
+  push and pull with a local registry; the pulled chart renders the same manifests.
+  Not tested: login and push to ghcr.io and the GitHub release, which need a real run.
 
 ### 2026-12-29 - Counters of dropped data in the platform backend
 

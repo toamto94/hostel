@@ -81,10 +81,14 @@ defaultCRConfig:
 ### 2. Install the chart
 
 ```console
-git clone https://github.com/toamto94/hostel.git
-helm upgrade --install hostel hostel/charts/hostel \
+VERSION=0.1.0
+helm upgrade --install hostel oci://ghcr.io/toamto94/charts/hostel --version $VERSION \
   --namespace hostel --create-namespace -f values.yaml --wait
 ```
+
+Choose the version from the [releases](https://github.com/toamto94/hostel/releases).
+To install an unreleased state, clone the repository and use the path
+`charts/hostel` instead of the `oci://` address, without `--version`.
 
 Use a values file, not `--set`, because the templates contain braces.
 
@@ -109,17 +113,20 @@ Only log lines written after the installation are collected.
 
 ## Upgrade and uninstall
 
-Change `values.yaml` or update the checkout, then run the `helm upgrade` command
-from step 2 again. Changed collector settings restart the collectors node by node.
+Change `values.yaml` or choose a newer version, then run the `helm upgrade` command
+from step 2 again. Before a new version, read its
+[upgrade notes](../charts/hostel/UPGRADING.md). Changed collector settings restart the collectors node by node.
 The `logs` collector continues where it stopped. Data that applications push to a
 node while its `daemon` collector restarts is lost unless they retry.
 
-Helm does not update custom resource definitions. After updating the checkout:
+Helm does not update custom resource definitions. For a new version,
+run this in an empty directory:
 
 ```console
+helm pull oci://ghcr.io/toamto94/charts/hostel --version $VERSION --untar
 kubectl apply --server-side --force-conflicts \
-  -f hostel/charts/hostel/charts/otel-crds/crds \
-  -f hostel/charts/hostel/charts/prometheus-crds/crds
+  -f hostel/charts/otel-crds/crds \
+  -f hostel/charts/prometheus-crds/crds
 ```
 
 Skip the second directory if something else in the cluster, such as
@@ -167,7 +174,8 @@ Nothing changes in hostel, and nothing restarts:
 
 ### A new environment, datacenter or name pattern
 
-Extend the pattern and add the destination in the same upgrade. With only the
+Extend the pattern and add the destination in the same upgrade. Each group name may
+appear only once, so extend the group: `(?P<env>dev|prod|qa)`. With only the
 pattern, the tenant's data is dropped. With only the destination, it goes to the
 platform backends.
 
@@ -218,10 +226,10 @@ first, and shorten the pattern only when its namespaces are gone.
 
 The collectors count the data they drop, and hostel sends these counters to the
 platform metrics backend (`platformExporters.metrics`). Example alerts are in
-[alerts.yaml](alerts.yaml). Load them there, for Mimir with:
+[alerts.yaml](alerts.yaml). Download the file and load it there, for Mimir with:
 
 ```console
-mimirtool rules load hostel/docs/alerts.yaml --address=https://mimir-platform.example.com --id=<platform tenant>
+mimirtool rules load alerts.yaml --address=https://mimir-platform.example.com --id=<platform tenant>
 ```
 
 | Alert | Meaning |

@@ -1,0 +1,73 @@
+name: release
+# Publishes the chart. Runs only when started by hand, never on a push or merge.
+# See "Releasing" in AGENTS.md.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Chart version to publish, as in charts/hostel/Chart.yaml
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: release
+  cancel-in-progress: false
+env:
+  VERSION: ${{ inputs.version }}
+  GH_TOKEN: ${{ github.token }}
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.19.0
+      - name: Check branch, version and test results
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          [ "$GITHUB_REF" = refs/heads/main ] || fail "Releases are made from main only."
+          chart_version=$(sed -n 's/^version: //p' charts/hostel/Chart.yaml)
+          [ "$VERSION" = "$chart_version" ] || fail "Chart.yaml has version $chart_version, not $VERSION."
+          tags=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$VERSION" --jq '.[].ref')
+          if grep -qxF "refs/tags/v$VERSION" <<<"$tags"; then
+            fail "v$VERSION is already released. Raise the version in Chart.yaml."
+          fi
+          for workflow in tests e2e; do
+            passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow.yaml/runs?head_sha=$GITHUB_SHA&event=push&status=success" --jq .total_count)
+            [ "$passed" -gt 0 ] || fail "The workflow $workflow has not passed for $GITHUB_SHA on main."
+          done
+      - name: Package the chart
+        run: |
+          helm lint charts/hostel
+          helm package charts/hostel --destination "$RUNNER_TEMP"
+      # Last step, so that a failed job has published nothing and can be repeated.
+      - name: Push the chart
+        run: |
+          registry="oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts"
+          helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
+          if helm show chart "$registry/hostel" --version "$VERSION" >/dev/null 2>&1; then
+            echo "::error::$VERSION is already in the registry. Raise the version in Chart.yaml."
+            exit 1
+          fi
+          helm push "$RUNNER_TEMP/hostel-$VERSION.tgz" "$registry"
+  # Separate job: if only this fails, "Re-run failed jobs" repeats it without a second push.
+  github-release:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Create the tag and the GitHub release
+        run: |
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "hostel $VERSION" --generate-notes \
+            --notes "Chart: \`oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts/hostel\`, version \`$VERSION\`. See [Install and operate hostel](https://github.com/$GITHUB_REPOSITORY/blob/v$VERSION/docs/operations.md)."
