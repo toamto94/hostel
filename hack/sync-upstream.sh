@@ -6,7 +6,7 @@
 #
 # Chart.yaml is rebuilt from the new upstream file with the fork's name,
 # version, description, home, sources, maintainers and upstream annotations
-# re-applied. The chart README is generated from README.md.gotmpl (helm-docs). Any
+# re-applied, as is the comment that marks it as modified. The chart README is generated from README.md.gotmpl (helm-docs). Any
 # other conflicts are left for manual resolution.
 set -euo pipefail
 
@@ -76,10 +76,12 @@ FORK_DESCRIPTION=$(fork_block description)
 FORK_MAINTAINERS=$(fork_block maintainers)
 FORK_HOME=$(fork_block home)
 FORK_SOURCES=$(fork_block sources)
+FORK_HEADER=$(git show "HEAD:$CHART_DIR/Chart.yaml" | awk '!/^#/ {exit} {print}')
 git show "$UPSTREAM_BRANCH:$CHART_DIR/Chart.yaml" |
-  FORK_DESCRIPTION="$FORK_DESCRIPTION" FORK_MAINTAINERS="$FORK_MAINTAINERS" \
+  FORK_HEADER="$FORK_HEADER" FORK_DESCRIPTION="$FORK_DESCRIPTION" FORK_MAINTAINERS="$FORK_MAINTAINERS" \
   FORK_HOME="$FORK_HOME" FORK_SOURCES="$FORK_SOURCES" \
   awk -v name="$FORK_NAME" -v version="$FORK_VERSION" '
+    BEGIN { print ENVIRON["FORK_HEADER"] }
     skip && /^[ -]/ { next }
     { skip = 0 }
     /^description:/ { print ENVIRON["FORK_DESCRIPTION"]; skip = 1; next }
@@ -94,6 +96,7 @@ cat >> "$CHART_DIR/Chart.yaml" <<EOF
 # Fork tracking: the pristine upstream chart lives on the \`upstream\` git branch.
 # Update with hack/sync-upstream.sh, never by editing these by hand.
 annotations:
+  artifacthub.io/license: Apache-2.0
   upstream-chart: $UPSTREAM_CHART
   upstream-repository: $UPSTREAM_REPO
   upstream-version: $VERSION

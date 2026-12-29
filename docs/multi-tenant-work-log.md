@@ -1134,3 +1134,15 @@ Assessment (asked by Tom: which approach is better):
   it. With `platformMonitors` it stays on, even if the values say `false`.
 - Validated: render tests and the routing tests with the real 0.167.0 Collector.
   Not run in a cluster.
+
+### 2026-12-29 - License
+
+- Tom chose Apache-2.0 for the whole repository, the license of the upstream chart
+  and of all bundled charts and CRDs (checked in their repositories).
+- `LICENSE` and `NOTICE` are in the repository root and in `charts/hostel`, so the
+  packaged chart contains them too. `NOTICE` includes the Prometheus Operator's
+  notice, because its CRDs are bundled; the other upstream repositories have none.
+- The upstream files changed so far say so at the top, as section 4(b) of the license
+  requires. `hack/sync-upstream.sh` keeps that comment in `Chart.yaml`.
+- Validated: rendered manifests are unchanged, `helm lint`, render and routing tests,
+  and both files are in the output of `helm package`.
