@@ -418,7 +418,7 @@ kind of data that is missing.
   They count as `unattributed`. If the counter keeps growing, it is one of the
   next two cases.
 - **Pods with `hostNetwork: true` and senders outside the cluster** cannot be tied
-  to a pod, so their data is dropped. To accept it, list their networks, see
+  to a pod, so their data is dropped. To accept it, give them a password, see
   [Trusted senders](routing.md#trusted-senders). They then set `k8s.namespace.name`
   themselves, and `k8s.node.name`, for example from `spec.nodeName` through the downward API.
 - **A gateway or proxy in between** makes all data belong to the gateway's

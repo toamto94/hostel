@@ -4,6 +4,7 @@ Pushed data is attributed by the real `k8s_attributes` processor: a fake Kuberne
 API lists one pod per loopback address, and `post` connects from that address. The
 other components that need a Kubernetes API are removed.
 """
+import base64
 import gzip
 import http.client
 import json
@@ -21,7 +22,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 import yaml
 
-from conftest import VALUES, collectors, helm_template, readme_examples
+from conftest import ROOT, VALUES, collectors, helm_template, readme_examples
 
 SERVICE_ACCOUNT = "/var/run/secrets/kubernetes.io/serviceaccount"
 # As in a pod: the collector's own identity, which `resource_detection` reads.
@@ -264,11 +265,11 @@ def check_delivery(collector, backend, expected, repeated=False):
         assert route == PLATFORM or not [k for k in keys if k.startswith("hostel.")], f"{name} exports internal attributes"
 
 
-def post(port, signal, body, source="127.0.0.1"):
+def post(port, signal, body, source="127.0.0.1", headers=None):
     """Pushes OTLP/JSON from the loopback address `source`, i.e. as the pod with that IP."""
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10, source_address=(source, 0))
     try:
-        connection.request("POST", f"/v1/{signal}", json.dumps(body), {"Content-Type": "application/json"})
+        connection.request("POST", f"/v1/{signal}", json.dumps(body), {"Content-Type": "application/json", **(headers or {})})
         response = connection.getresponse()
         text = response.read()
         assert response.status == 200, text
@@ -325,6 +326,12 @@ def start_daemon(rendered, otelcol, backend, kubernetes, tmp_path):
         config = runnable_config(specs["t-daemon"]["config"], tmp_path, backend.server_port, keep=["k8s_attributes"])
         port, telemetry = free_port(), free_port()
         config["receivers"]["otlp"]["protocols"] = {"http": {"endpoint": f"127.0.0.1:{port}"}}
+        trusted_port = free_port()
+        if "otlp/trusted" in config["receivers"]:
+            config["receivers"]["otlp/trusted"]["protocols"]["http"]["endpoint"] = f"127.0.0.1:{trusted_port}"
+            users = tmp_path / "htpasswd"
+            users.write_text("edge:secret\nother:secret\n")
+            config["extensions"]["basicauth/push"]["htpasswd"]["file"] = str(users)
         config["service"]["telemetry"] = {"metrics": {"readers": [
             {"pull": {"exporter": {"prometheus": {"host": "127.0.0.1", "port": telemetry}}}}
         ]}}
@@ -334,7 +341,7 @@ def start_daemon(rendered, otelcol, backend, kubernetes, tmp_path):
                 config["processors"][processor]["wait_for_metadata"] = True
         collector = Collector(otelcol, config, tmp_path, {"KUBECONFIG": str(kubernetes.kubeconfig)})
         started.append(collector)
-        collector.port, collector.telemetry = port, telemetry
+        collector.port, collector.trusted_port, collector.telemetry = port, trusted_port, telemetry
         return collector
 
     yield start
@@ -342,8 +349,11 @@ def start_daemon(rendered, otelcol, backend, kubernetes, tmp_path):
         collector.stop()
 
 
-def push(daemon, signal, marker, source, resource=None, labels=None):
-    """Pushes one item. `resource` is a dict, or a list of pairs to send a key twice."""
+def push(daemon, signal, marker, source, resource=None, labels=None, user=None):
+    """Pushes one item. `resource` is a dict, or a list of pairs to send a key twice.
+
+    With `user`, it goes to the receiver that checks the password.
+    """
     pairs = resource.items() if isinstance(resource, dict) else resource or []
     sender = {"attributes": [{"key": k, "value": {"stringValue": v}} for k, v in pairs]}
     if signal == "logs":
@@ -352,7 +362,11 @@ def push(daemon, signal, marker, source, resource=None, labels=None):
     else:
         point = {"asDouble": 1, "timeUnixNano": str(time.time_ns()), "attributes": attributes({"marker": marker, **(labels or {})})}
         body = {"resourceMetrics": [{"resource": sender, "scopeMetrics": [{"metrics": [{"name": "m", "gauge": {"dataPoints": [point]}}]}]}]}
-    post(daemon.port, signal, body, source)
+    if user:
+        token = base64.b64encode(f"{user}:secret".encode()).decode()
+        post(daemon.trusted_port, signal, body, source, {"Authorization": f"Basic {token}"})
+    else:
+        post(daemon.port, signal, body, source)
 
 
 def pods_by_namespace(namespaces):
@@ -400,8 +414,9 @@ def test_rejected_tenant_does_not_hold_up_others(start_daemon, backend):
 
 @pytest.fixture(scope="session")
 def trusting(tmp_path_factory):
-    """Specs that trust the network of `UNKNOWN`."""
-    values = {"platformDestination": {"trustedSenders": ["192.0.2.0/24", "127.0.2.0/24"]}}
+    """Specs with the example of docs/routing.md, which trusts the user `edge`."""
+    [example] = re.findall(r"```yaml\n(platformDestination:.*?)```", (ROOT / "docs/routing.md").read_text(), re.S)
+    values = yaml.safe_load(example)
     return collectors(helm_template(VALUES, values=values, tmp_path=tmp_path_factory.mktemp("trusting")))
 
 
@@ -430,7 +445,6 @@ def test_pushed_claims_do_not_change_the_tenant(start_daemon, backend, rendered,
         "unknown-claims-tenant": (UNKNOWN, {"k8s.namespace.name": DEV}, DROPPED),
         "unknown-claims-pod": (UNKNOWN, {"k8s.pod.uid": f"uid-{victim}"}, DROPPED),
         "unknown-claims-platform": (UNKNOWN, {"k8s.namespace.name": "kube-system"}, PLATFORM if trusted else DROPPED),
-        "outside-trusted-networks": ("127.0.3.1", {"k8s.namespace.name": "kube-system"}, DROPPED),
         "unknown-claims-internal": (UNKNOWN, {"mt.claimed": "kube-system"}, DROPPED),
     }
     daemon = start_daemon([
@@ -439,11 +453,16 @@ def test_pushed_claims_do_not_change_the_tenant(start_daemon, backend, rendered,
         pod("kube-system", platform),
         pod("id003-shop-dev-dc1", annotated, {"resource.opentelemetry.io/k8s.namespace.name": DEV}),
     ], trusting if trusted else rendered)
+    user = "edge" if trusted else None
     for marker, (source, resource, _) in cases.items():
-        push(daemon, signal, marker, source, resource)
+        push(daemon, signal, marker, source, resource, user=user)
+    if trusted:
+        for marker, other in (("no-user", None), ("other-user", "other")):
+            cases[marker] = (UNKNOWN, {}, DROPPED)
+            push(daemon, signal, marker, UNKNOWN, {"k8s.namespace.name": "kube-system"}, user=other)
     if signal == "metrics":  # an unverified platform claim does not make the label trusted
         cases["unknown-claims-platform-and-label"] = (UNKNOWN, {}, DROPPED)
-        push(daemon, signal, "unknown-claims-platform-and-label", UNKNOWN, {"k8s.namespace.name": "kube-system"}, {"namespace": DEV})
+        push(daemon, signal, "unknown-claims-platform-and-label", UNKNOWN, {"k8s.namespace.name": "kube-system"}, {"namespace": DEV}, user=user)
     check_delivery(daemon, backend, {marker: route for marker, (_, _, route) in cases.items()})
 
 
@@ -715,7 +734,7 @@ NODE = {k: OWN[k] for k in ("k8s.node.name", "k8s.node.ip", "host.name", "k8s.cl
 def test_pushed_data_never_gets_the_collectors_pod(start_daemon, backend, trusting, signal):
     daemon = start_daemon([pod(DEV, "127.0.1.1")], trusting)
     push(daemon, signal, "known", "127.0.1.1")
-    push(daemon, signal, "unknown", UNKNOWN, {"k8s.namespace.name": "kube-system"})
+    push(daemon, signal, "unknown", UNKNOWN, {"k8s.namespace.name": "kube-system"}, user="edge")
     check_delivery(daemon, backend, {"known": tenant("dev-dc1", "id001", "dev/dc1"), "unknown": PLATFORM})
     assert identity(backend, "known") == {**NODE, "k8s.namespace.name": DEV, "k8s.pod.name": "app", "k8s.pod.ip": "127.0.1.1"}
     # Without a known pod, `k8s_attributes` takes the address of the sender.
@@ -736,7 +755,7 @@ def test_pushed_data_without_a_pod_names_only_the_node_it_sent(start_daemon, bac
     }
     daemon = start_daemon([pod(DEV, "127.0.1.1")], trusting)
     for marker, (sent, _) in cases.items():
-        push(daemon, signal, marker, UNKNOWN, {**platform, **sent})
+        push(daemon, signal, marker, UNKNOWN, {**platform, **sent}, user="edge")
     # A known pod cannot choose its node.
     push(daemon, signal, "known", "127.0.1.1", {"k8s.node.name": "other", "mt.no_pod": "true"})
     check_delivery(daemon, backend, {"known": tenant("dev-dc1", "id001", "dev/dc1"), **{marker: PLATFORM for marker in cases}})
@@ -769,20 +788,20 @@ def test_container_logs_carry_their_own_pod(rendered, otelcol, backend, kubernet
     assert identity(backend, "gone") == {**NODE, "k8s.namespace.name": DEV, "k8s.pod.name": "gone"}
 
 
-def test_kubernetes_events_get_no_pod_or_node(start_daemon, backend, trusting):
+def test_kubernetes_events_get_no_pod_or_node(start_daemon, backend):
     """Pushes a log record with the scope of `k8s_objects`, which needs a real Kubernetes API."""
-    daemon = start_daemon([], trusting)
+    daemon = start_daemon([pod("kube-system", "127.0.1.1")])
     scope = {"name": "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/k8sobjectsreceiver"}
     post(daemon.port, "logs", {"resourceLogs": [{
         "resource": {"attributes": attributes({"k8s.namespace.name": "kube-system"})},
         "scopeLogs": [{"scope": scope, "logRecords": [{"body": {"stringValue": "event"}}]}],
-    }]}, UNKNOWN)
+    }]}, "127.0.1.1")
     check_delivery(daemon, backend, {"event": PLATFORM})
-    # The pod address comes from the push, which real events do not have.
-    assert identity(backend, "event") == {"k8s.namespace.name": "kube-system", "k8s.cluster.name": "test", "k8s.pod.ip": UNKNOWN}
+    # The pod comes from the push, which real events do not have.
+    assert identity(backend, "event") == {"k8s.namespace.name": "kube-system", "k8s.cluster.name": "test", "k8s.pod.ip": "127.0.1.1", "k8s.pod.name": "app"}
 
 
-def test_only_recent_kubernetes_events_are_repeated(start_daemon, backend, trusting):
+def test_only_recent_kubernetes_events_are_repeated(start_daemon, backend):
     """After a takeover, the receiver sends all events that still exist as ADDED (see docs/design.md)."""
     def otlp(value):
         if isinstance(value, dict):
@@ -804,12 +823,12 @@ def test_only_recent_kubernetes_events_are_repeated(start_daemon, backend, trust
         event("old", deprecatedLastTimestamp=times["old"]),
         event("old-series", deprecatedLastTimestamp=None, series={"lastObservedTime": micro["old"]}),
     ]
-    daemon = start_daemon([], trusting)
+    daemon = start_daemon([pod("kube-system", "127.0.1.1")])
     scope = {"name": "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/k8sobjectsreceiver"}
     post(daemon.port, "logs", {"resourceLogs": [{
         "resource": {"attributes": attributes({"k8s.namespace.name": "kube-system"})},
         "scopeLogs": [{"scope": scope, "logRecords": records}],
-    }]}, UNKNOWN)
+    }]}, "127.0.1.1")
     check_delivery(daemon, backend, {name: PLATFORM for name in ("new", "changed", "repeated", "series")})
     assert "failed" not in daemon.log.read_text()
 

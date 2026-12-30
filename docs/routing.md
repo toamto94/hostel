@@ -45,27 +45,51 @@ For your own jobs that report on other namespaces, see
 
 ### Trusted senders
 
-A host-network pod has the address of its node, so the collector cannot tell which pod it is.
-The same goes for a machine outside the cluster. To accept their data, list their networks:
+The collector cannot tell which pod a host-network pod is, because it does not have an address
+of its own. The same goes for a machine outside the cluster. First check whether they need to
+push at all: container logs and metrics of pods with the annotation `prometheus.io/scrape` are
+collected without it.
+
+To accept their pushes, give them a user name and a password, and a receiver that checks both:
 
 ```yaml
 platformDestination:
-  trustedSenders:
-    - 10.0.0.0/16  # e.g. the network of the nodes
+  trustedSenders: [edge]  # user names
+collectors:
+  daemon:
+    volumes:
+      - name: push-users
+        secret: {secretName: push-users}  # its key `htpasswd` has one `user:password` per line
+    volumeMounts:
+      - {name: push-users, mountPath: /etc/push-users, readOnly: true}
+    config:
+      extensions:
+        basicauth/push:
+          htpasswd: {file: /etc/push-users/htpasswd}
+      receivers:
+        otlp/trusted:
+          protocols:
+            http:
+              endpoint: 0.0.0.0:4319
+              auth: {authenticator: basicauth/push}
+      service:
+        extensions: [basicauth/push]
+        pipelines:
+          metrics: {receivers: [otlp, otlp/trusted]}
+          logs: {receivers: [otlp, otlp/trusted]}
 ```
 
+- The senders push to port 4319 with the header `Authorization: Basic <base64 of user:password>`.
+  OpenTelemetry SDKs read it from `OTEL_EXPORTER_OTLP_HEADERS`. Without TLS, the password is
+  readable on the network; add `tls` to the receiver for senders outside the cluster.
 - They must set `k8s.namespace.name` to the namespace that the data belongs to. Data that
   names a tenant namespace, or none, is dropped. All other data goes to
-  `platformDestination`.
-- **Everyone in these networks can write any platform namespace.** With the network of the
-  nodes, that includes tenants whose pods may use the host network, so forbid that, for
-  example with Pod Security Admission (`baseline`).
-- **Never list the pod network.** A new tenant pod could then push forged platform data until
-  the collector knows it.
-- The collector must see the real address. If a load balancer or NAT is in between, it sees
-  that address instead.
+  `platformDestination`, so only give the password to senders of the platform.
 - Their data gets no node name, because the collector cannot know their node. They can set
   `k8s.node.name` and `host.name` themselves.
+- A known pod still belongs to its own namespace, also with a password.
+- A list of trusted addresses would not be safe: with many network plugins, host-network pods
+  appear with an address of the pod network, like a new tenant pod.
 
 ## How the backend sees the tenant
 

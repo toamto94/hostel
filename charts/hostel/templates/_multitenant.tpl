@@ -329,10 +329,11 @@ namespace it extracts. So these processors run before all others:
    its sender is not a known pod: the first pushes of a new pod, host-network pods, and
    senders outside the cluster. It runs before `resource_detection`, which adds the
    collector's own namespace if the values override its `env` settings.
-Only with `trustedSenders` (networks in CIDR notation):
+Only with `trustedSenders` (user names):
 - `transform/pushed-namespace-*` runs before step 3. It accepts a claimed namespace if
-  there is no known pod, the client address is in one of the networks, and it is not a
-  tenant namespace.
+  there is no known pod, the receiver has authenticated one of the users, and it is not a
+  tenant namespace. The client address would not do: with many network plugins, a
+  host-network pod has an address of the pod network, like a new tenant pod.
 - `transform/pushed-node-*` runs after the last `resource_detection`, which adds the
   collector's own node. Without a known pod, the sender can be on any node or on none,
   so only the `host.*` and `k8s.node.*` attributes it sent itself stay. The steps before
@@ -388,7 +389,11 @@ collector, receivers, processors, signal, tenantNamespaceRegex, trustedSenders.
 ) $claimsStatements }}
 {{- end }}
 {{- $notTenant := printf "not IsMatch(resource.attributes[\"mt.claimed\"], \"%s\")" (include "opentelemetry-kube-stack.ottlString" .tenantNamespaceRegex) }}
-{{- $trusted := printf "IsInCIDR(otelcol.client.addr, %s)" (.trustedSenders | default list | toJson) }}
+{{- $users := list }}
+{{- range $user := .trustedSenders }}
+{{- $users = append $users (printf "otelcol.client.auth.attributes[\"username\"] == %s" ($user | toJson)) }}
+{{- end }}
+{{- $trusted := printf "(%s)" (join " or " $users) }}
 {{- $acceptClaim := printf "set(resource.attributes[\"k8s.namespace.name\"], resource.attributes[\"mt.claimed\"]) where resource.attributes[\"k8s.namespace.name\"] == nil and %s and %s" $notTenant $trusted }}
 {{- $namespaceStatements := list
   "set(resource.attributes[\"mt.no_pod\"], true) where resource.attributes[\"k8s.namespace.name\"] == nil"
