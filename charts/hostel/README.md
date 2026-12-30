@@ -9,7 +9,7 @@ Logs and metrics for Kubernetes clusters that several teams share. hostel collec
 every node and sends each tenant's data to that tenant's backend, and everything else to
 the platform team's.
 
-![Version: 0.2.0](https://img.shields.io/badge/Version-0.2.0-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: 0.162.0](https://img.shields.io/badge/AppVersion-0.162.0-informational?style=flat-square)
+![Version: 0.3.0](https://img.shields.io/badge/Version-0.3.0-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: 0.162.0](https://img.shields.io/badge/AppVersion-0.162.0-informational?style=flat-square)
 
 **You don't need the upstream chart next to it.** hostel is a full alternative to
 [opentelemetry-kube-stack](https://github.com/open-telemetry/opentelemetry-helm-charts/tree/main/charts/opentelemetry-kube-stack)
@@ -57,7 +57,7 @@ instead. This example is for names like
 
    ```console
    helm install hostel oci://ghcr.io/toamto94/charts/hostel \
-     --version 0.2.0 --namespace hostel --create-namespace -f values.yaml
+     --version 0.3.0 --namespace hostel --create-namespace -f values.yaml
    ```
 
 3. Check that a `daemon` and a `logs` collector are ready on every node, after about a
