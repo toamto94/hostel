@@ -58,6 +58,8 @@ For container logs:
 - **Long outages:** a request is given up after one hour of retries
   (`retry_on_failure.max_elapsed_time`). Up to 10 requests per queue are retried at a
   time; the others wait without a time limit.
+- **Refused data does not wait:** if a backend answers with a permanent error, such as 401
+  or 403 for a wrong or expired login, the data is dropped at once.
 - **Lost node:** logs that wait on its disk are lost with it.
 - **Renamed or removed exporters** leave their queue file behind. Delete it by hand.
 

@@ -3,7 +3,7 @@
 This file was modified for hostel. The sections with versions below come from the
 upstream opentelemetry-kube-stack chart (see NOTICE).
 
-## hostel 0.2.0 to the next version
+## hostel 0.2.0 to 0.3.0
 
 Values with `platformExporters` or `nearMiss.action: drop` stop the upgrade with an error
 until you change them as described here. All collectors restart.

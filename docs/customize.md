@@ -62,10 +62,41 @@ defaultCRConfig:
 - **Data that cannot be converted:** always set `error_mode: ignore` for `transform`. Such a
   record is then sent as far as it was changed, and the error is in the collector's log.
   With `propagate`, one bad record blocks or loses other logs of the same batch, also those of
-  other tenants.
+  other tenants. For masking, see [Mask personal data](#mask-personal-data).
 - **Allowed types:** `attributes`, `filter`, `groupbyattrs`, `metrics_transform`,
   `probabilistic_sampler`, `redaction`, `resource`, `transform` and `unroll`. Others, such
   as `batch`, could hold data back and lose its tenant.
+
+### Mask personal data
+
+A statement that fails is skipped with `error_mode: ignore`, and **the log is then sent
+unmasked**. `propagate` is no way out, because it can lose the whole batch. Write the
+statements so that a failure removes the value instead:
+
+```yaml
+defaultCRConfig:
+  config:
+    processors:
+      transform/mask:
+        error_mode: ignore
+        log_statements:
+          - context: log
+            statements:
+              # Text: replace_pattern does nothing if the body is not text, so convert it first.
+              - set(log.body, String(log.body)) where not IsString(log.body)
+              - replace_pattern(log.body, "[^ \"@]+@[^ \"]+", "***")
+              # Attribute: calculate the hash, delete the original, then write the hash.
+              - set(log.cache["email"], SHA256(log.attributes["email"])) where log.attributes["email"] != nil
+              - delete_key(log.attributes, "email")
+              - set(log.attributes["email"], log.cache["email"]) where log.cache["email"] != nil
+```
+
+- List the processor under `processors.logs` of **every** destination, also of
+  `platformDestination`.
+- The pattern is only an example. Test yours with real log lines.
+- The queue on disk holds masked logs. But the file with the read positions, in
+  `/var/lib/otelcol` on the node, holds the unmasked start of each log file, as do the log
+  files themselves.
 
 Processors in the pipelines of `collectors.<name>.config` still work and see the data of
 all namespaces. They run after the tenant is known, too, but before the data is split.
