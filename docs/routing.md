@@ -6,8 +6,8 @@ Which tenant data belongs to, where it goes, and when it is dropped.
 
 For metrics and logs separately:
 
-1. If the namespace matches `tenantNamespaceSelector` (a prefix, or a regex that must match
-   the whole name), it is a tenant namespace. Its data goes to the first entry in
+1. If the namespace matches `tenantNamespaceSelector` (a prefix, a regex that must match the
+   whole name, or a [label](#tenants-by-namespace-label)), it is a tenant namespace. Its data goes to the first entry in
    `tenantDestinations` that matches.
 2. Tenant data is dropped and counted if no entry matches, or if the matching entry has no
    exporter for the signal. It never goes to the platform backends.
@@ -16,6 +16,41 @@ For metrics and logs separately:
 
 A **misspelled tenant name** does not match, so it counts as a platform namespace. hostel can
 report such names, see [Report misspelled names](operations.md#report-misspelled-names).
+
+## Tenants by namespace label
+
+If names do not tell tenants apart, let labels of the namespace do it. `labels` maps each
+variable to a label key:
+
+```yaml
+tenantNamespaceSelector:
+  labels: {tenant: hostel.io/tenant, env: hostel.io/env}
+```
+
+A namespace with the label for `tenant` is a tenant namespace. The variables work as those of
+a pattern do, in headers and in `match`. A changed label takes effect within seconds, without
+a restart; data that was already sent stays where it is.
+
+`labels` and `pattern` can be combined:
+
+- The **name wins**, because it cannot be changed. A label only gives the values that the name
+  does not give.
+- With a pattern, `labels` may leave out `tenant`. Then only the name makes a tenant
+  namespace, and a label adds, for example, the environment.
+- If a label gives `tenant`, `labels` must cover all other variables of the pattern, too.
+
+Data is dropped and counted, never sent to the platform, if
+
+- a tenant namespace has no value for one of the variables in `labels`, or an empty one
+  (`filter/tenant-incomplete-*`), or
+- `labels` has `tenant`, and the collector does not know the namespace, so it cannot tell whose
+  it is (`filter/tenant-unknown-*`). This affects the last logs of a deleted namespace.
+
+A **forgotten label** makes a namespace a platform namespace. `nearMiss.pattern` can report
+those with a suspicious name.
+
+Whoever can change these labels chooses the tenant. So the chart installs an admission policy
+that protects them, see [Tenant labels](permissions.md#tenant-labels).
 
 ## Whose data it is
 
@@ -97,8 +132,9 @@ collectors:
   Loki.
 - `tenantMetadata` adds request metadata for exporters that read it, for example a Kafka
   topic per tenant.
-- Both are templates. They can use `{tenant}`, `{namespace}` and every named group of the
-  pattern. Without a group `tenant`, `{tenant}` is the whole namespace name.
+- Both are templates. They can use `{tenant}`, `{namespace}`, every named group of the
+  pattern and every variable in `labels`. With a pattern that has no group `tenant`, `{tenant}`
+  is the whole namespace name.
 - Namespace names are lowercase; write `{tenant|upper}` for a backend that expects `ID001`.
 
 New tenant namespaces need no config change and no restart.

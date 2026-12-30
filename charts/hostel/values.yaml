@@ -26,9 +26,15 @@ clusterName: "unknown_k8s_cluster"
 # `nearMiss.pattern` is an optional, looser regex for names that look like a tenant
 # namespace. Data of namespaces that match it but not `pattern` is reported in the
 # collector's log and goes to `platformDestination`; a filter there can drop it.
+# `labels` maps variables to namespace labels, instead of the pattern or together with it.
+# A namespace with the label for `tenant` is a tenant namespace. If name and label
+# disagree, the name wins. With `protectLabels`, an admission policy lets only users who
+# may assign the tenant change these labels (Kubernetes 1.30).
 tenantNamespaceSelector:
   matchType: prefix
   pattern: ""
+  labels: {}
+  protectLabels: true
   nearMiss:
     pattern: ""
 # Example: idxxx-NAME-ENVIRONMENT-DATACENTER (e.g. id001-myns-dev-dc1, id999-yourns-prod-dc2)
@@ -36,14 +42,16 @@ tenantNamespaceSelector:
 #   matchType: regex
 #   pattern: "(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod)-(?P<dc>dc1|dc2)"
 #   nearMiss: {pattern: "id-?[0-9].*"}  # e.g. id001-myns-dve-dc1 or id01-myns-dev-dc1
+# Example: tenant and environment from the labels of the namespace, whatever its name is.
+#   labels: {tenant: hostel.io/tenant, env: hostel.io/env}
 
 # -- Destination of data outside tenant namespaces, used by collectors with
 # `presets.platformMetrics` / `presets.platformLogs`. Each entry of `exporters` becomes
 # exporter `<type>/platform-<signal>-<name>`. An empty list disables the signal's platform
-# pipeline; a non-empty list requires `tenantNamespaceSelector.pattern`. `processors`: see
-# `tenantDestinations`. `trustedSenders`: users (`basic_auth` extension) who may push data (OTLP)
-# without being a known pod, e.g. host-network pods, see docs/routing.md. They name their
-# namespace themselves, but never one of a tenant.
+# pipeline; a non-empty list requires `tenantNamespaceSelector.pattern` or `labels`.
+# `processors`: see `tenantDestinations`. `trustedSenders`: users (`basic_auth` extension)
+# who may push data (OTLP) without being a known pod, e.g. host-network pods, see
+# docs/routing.md. They name their namespace themselves, but never one of a tenant.
 platformDestination:
   trustedSenders: []
   processors:
@@ -61,7 +69,7 @@ platformDestination:
 # platform apps can add their metrics without a change here. Adds a target allocator to
 # the collector with `presets.platformMetrics`, and an admission policy that rejects
 # the label in tenant namespaces. Requires Kubernetes 1.30,
-# `platformDestination.exporters.metrics` and `tenantNamespaceSelector.pattern`.
+# `platformDestination.exporters.metrics` and `tenantNamespaceSelector.pattern` or `labels`.
 platformMonitors:
   enabled: false
   label: hostel.io/scrape=platform

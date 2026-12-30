@@ -4932,7 +4932,7 @@
       }
     },
     "tenantNamespaceSelector": {
-      "description": "Selects tenant namespaces by name prefix or by a regex that must match the whole name. An empty pattern disables selection.",
+      "description": "Selects tenant namespaces by name (prefix, or a regex that must match the whole name), by label, or both.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -4942,6 +4942,17 @@
         },
         "pattern": {
           "type": "string"
+        },
+        "labels": {
+          "description": "Variables and the namespace label that holds the value of each. `tenant` makes the namespace a tenant namespace.",
+          "type": "object",
+          "additionalProperties": {
+            "type": ["string", "null"]
+          }
+        },
+        "protectLabels": {
+          "description": "Admission policy that lets only users with the permission to assign a tenant change the labels.",
+          "type": "boolean"
         },
         "nearMiss": {
           "description": "Names that look like a tenant namespace. `pattern` is a regex that must match the whole name; empty disables it.",

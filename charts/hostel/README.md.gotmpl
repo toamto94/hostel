@@ -24,7 +24,9 @@ tenant routing. Install one of the two in a cluster, not both.
 ## Quick start
 
 You need Helm, cluster admin rights, backends that accept OTLP (such as Mimir and Loki),
-and namespace names that tell tenants apart. This example is for names like
+and namespace names that tell tenants apart. If yours do not, use
+[labels](https://github.com/toamto94/hostel/blob/main/docs/routing.md#tenants-by-namespace-label)
+instead. This example is for names like
 `id001-shop-dev-dc1`: tenant `id001`, environment `dev`, datacenter `dc1`.
 
 1. Save this as `values.yaml` and adjust the pattern and the endpoints:

@@ -6,6 +6,8 @@ tenantNamespaceSelector:
   # `staging` is a valid tenant environment without a destination on purpose:
   # its data must be dropped, not sent to another backend.
   pattern: "(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|staging)"
+  # The namespace `orders` belongs to tenant acme because of its labels.
+  labels: {tenant: hostel.test/tenant, env: hostel.test/env}
   # Reports names such as id001-shop-dve.
   nearMiss: {pattern: "id-?[0-9].*"}
 tenantHeaders:

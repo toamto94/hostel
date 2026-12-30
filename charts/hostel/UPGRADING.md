@@ -5,7 +5,8 @@ upstream opentelemetry-kube-stack chart (see NOTICE).
 
 ## hostel 0.3.0 to the next version
 
-No values are renamed. All collectors restart.
+No values are renamed. All collectors restart. New: tenants can be recognized by
+[labels of the namespace](../../docs/routing.md#tenants-by-namespace-label).
 
 - **Pushed data (OTLP) of senders without a known pod is now dropped**, also if it names a
   namespace that is not a tenant. Until now a new tenant pod could do that and write into the

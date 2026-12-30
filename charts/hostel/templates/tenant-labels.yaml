@@ -1,0 +1,47 @@
+{{- $labels := include "opentelemetry-kube-stack.tenantLabels" .Values | fromYaml }}
+{{- if and $labels (ne (toString (dig "protectLabels" true (.Values.tenantNamespaceSelector | default dict))) "false") }}
+{{- if semverCompare "<1.30-0" (include "opentelemetry-kube-stack.kubeVersion" .) }}
+{{- fail "tenantNamespaceSelector.labels requires Kubernetes 1.30 or later (ValidatingAdmissionPolicy); on an older version, protect the labels in another way and set tenantNamespaceSelector.protectLabels: false" }}
+{{- end }}
+{{- $name := printf "%s-tenant-labels" (include "opentelemetry-kube-stack.fullname" (dict "Release" .Release "fullnameOverride" .Values.fullnameOverride)) }}
+{{- $permission := "authorizer.group(\"hostel.io\").resource(\"tenants\")" }}
+# Setting, changing or removing a tenant label needs the permission to assign this tenant:
+# the verb `assign` on `tenants` in the group `hostel.io`, limited by `resourceNames`. The
+# resource only exists in roles. `status` and `finalize` can change labels, too.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "opentelemetry-kube-stack.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: [namespaces, namespaces/status, namespaces/finalize]
+  variables:
+    - name: before
+      expression: "oldObject == null ? {} : oldObject.metadata.?labels.orValue({})"
+    - name: after
+      expression: "object.metadata.?labels.orValue({})"
+    # The tenants that the namespace leaves and joins.
+    - name: tenants
+      expression: {{ hasKey $labels "tenant" | ternary (printf "[variables.before, variables.after].filter(l, %q in l).map(l, l[%q])" (toString $labels.tenant) (toString $labels.tenant)) "[]" | toJson }}
+  validations:
+    - expression: {{ printf "%s.all(k, variables.before[?k] == variables.after[?k]) || (variables.tenants == [] ? %s.check(\"assign\").allowed() : variables.tenants.all(t, %s.name(t).check(\"assign\").allowed()))" (values $labels | uniq | sortAlpha | toJson) $permission $permission | toJson }}
+      message: {{ printf "changing the labels %s needs the permission to assign the tenant (verb assign on tenants.hostel.io)" (values $labels | uniq | sortAlpha | join ", ") | quote }}
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "opentelemetry-kube-stack.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $name }}
+  validationActions: [Deny]
+{{- end }}

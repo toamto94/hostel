@@ -7,25 +7,25 @@ datasources:
     access: proxy
     url: http://loki-dev.backends.svc.cluster.local:3100
     jsonData: {httpHeaderName1: X-Scope-OrgID}
-    secureJsonData: {httpHeaderValue1: "id001|id002|id003|platform"}
+    secureJsonData: {httpHeaderValue1: "id001|id002|id003|acme|platform"}
   - name: loki-prod
     uid: loki-prod
     type: loki
     access: proxy
     url: http://loki-prod.backends.svc.cluster.local:3100
     jsonData: {httpHeaderName1: X-Scope-OrgID}
-    secureJsonData: {httpHeaderValue1: "id001|id002|id003|platform"}
+    secureJsonData: {httpHeaderValue1: "id001|id002|id003|acme|platform"}
   - name: mimir-dev
     uid: mimir-dev
     type: prometheus
     access: proxy
     url: http://mimir-dev.backends.svc.cluster.local:8080/prometheus
     jsonData: {httpHeaderName1: X-Scope-OrgID}
-    secureJsonData: {httpHeaderValue1: "id001|id002|id003|platform"}
+    secureJsonData: {httpHeaderValue1: "id001|id002|id003|acme|platform"}
   - name: mimir-prod
     uid: mimir-prod
     type: prometheus
     access: proxy
     url: http://mimir-prod.backends.svc.cluster.local:8080/prometheus
     jsonData: {httpHeaderName1: X-Scope-OrgID}
-    secureJsonData: {httpHeaderValue1: "id001|id002|id003|platform"}
+    secureJsonData: {httpHeaderValue1: "id001|id002|id003|acme|platform"}

@@ -23,7 +23,7 @@ each node
                      add Kubernetes metadata, find the namespace
                                                     │
              ┌──────────────────────────────────────┴──────────┐
-             ▼ namespace matches the tenant pattern            ▼ all others
+             ▼ namespace is that of a tenant                   ▼ all others
   one request per tenant, with its header            platform destination
              │
              ▼ first matching destination, else dropped and counted
@@ -37,11 +37,13 @@ to either `<signal>/platform` or `<signal>/tenant`. The latter passes it on to
 
 ## Decisions
 
-### The namespace name identifies the tenant
+### The namespace identifies the tenant
 
 A pattern with named groups turns `id001-shop-dev-dc1` into variables (`tenant`, `env`,
 `dc`). Headers and destinations are described with these variables, so hostel fits
-different naming rules without code. Without a pattern, the chart refuses to render platform
+different naming rules without code. Labels of the namespace can give the same variables
+where names do not. The name wins, because it can never change. A label can, so an admission
+policy limits who may set it. Without a pattern or label, the chart refuses to render platform
 exporters, because they would receive the tenants' data.
 
 ### Tenants are data, not configuration
@@ -135,4 +137,6 @@ How that works: [CONTRIBUTING.md](../CONTRIBUTING.md#upstream-updates).
 - Scraped metrics about other namespaces are attributed by their `namespace` label. Other
   labels, such as `exported_namespace`, are not checked.
 - The `partitioning` processor is alpha and needs Collector 0.164 or later.
-- Tenants can only be recognized by namespace name, not by label.
+- With tenants by label, a namespace without its label counts as a platform namespace.
+- With tenants by label, collectors only start once they have read all namespaces from the
+  Kubernetes API. Each collector watches them.

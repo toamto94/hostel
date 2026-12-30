@@ -50,6 +50,7 @@ OTLP. Each item carries the namespace it really comes from (`probe_ns`).
 | `id001-shop-prod` | prod | `id001` |
 | `id002-blog-prod` | prod | `id002` |
 | `id003-lab-staging` (tenant without a destination) | none, dropped | |
+| `orders` (tenant by label) | dev | `acme` |
 | `shared-tools` and all other namespaces | prod | `platform` |
 
 | Endpoint | URL on this machine |
