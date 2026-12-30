@@ -31,9 +31,9 @@ each node
 ```
 
 In the Collector's configuration, every `<signal>` (`metrics`, `logs`) has a pipeline
-`<signal>/platform` and a pipeline `<signal>/tenant`. The second one passes the data on to
-`<signal>/tenant-<destination>` or to `<signal>/tenant-unmatched`. Each path starts from the
-same data and filters out what belongs to the other one.
+`<signal>/entry`. It decides once for each item which tenant it belongs to, and passes it on
+to either `<signal>/platform` or `<signal>/tenant`. The latter passes it on to
+`<signal>/tenant-<destination>` or to `<signal>/tenant-unmatched`.
 
 ## Decisions
 

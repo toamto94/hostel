@@ -584,8 +584,7 @@ def scrape_by_namespace_label(specs, otelcol, backend, tmp_path, cases):
         "job_name": "test", "honor_labels": True, "scrape_interval": "1s", "scrape_timeout": "1s",
         "static_configs": [{"targets": [f"127.0.0.1:{target.server_port}"]}],
     }]}}
-    for name in ("metrics/platform", "metrics/tenant"):
-        config["service"]["pipelines"][name]["receivers"].append("prometheus/test")
+    config["service"]["pipelines"]["metrics/entry"]["receivers"].append("prometheus/test")
     try:
         collector = Collector(otelcol, config, tmp_path)
         check_delivery(collector, backend, {ns or "node": r for ns, r in cases.items()}, repeated=True)
@@ -606,10 +605,9 @@ def test_unattributed_pushes_are_dropped_and_counted(start_daemon, backend):
         push(daemon, signal, "unattributed", UNKNOWN)
     with urllib.request.urlopen(f"http://127.0.0.1:{daemon.telemetry}/metrics", timeout=10) as response:
         metrics = response.read().decode()
-    for path in ("platform", "tenant"):
-        for signal, counter in (("logs", "logs"), ("metrics", "datapoints")):
-            pattern = rf'^otelcol_processor_filter_{counter}_filtered\S*{{[^}}]*filter="filter/{path}-unattributed-{signal}"[^}}]*}} 1$'
-            assert re.search(pattern, metrics, re.M), pattern
+    for signal, counter in (("logs", "logs"), ("metrics", "datapoints")):
+        pattern = rf'^otelcol_processor_filter_{counter}_filtered\S*{{[^}}]*filter="filter/tenant-unattributed-{signal}"[^}}]*}} 1$'
+        assert re.search(pattern, metrics, re.M), pattern
     check_delivery(daemon, backend, {"unattributed": DROPPED})
 
 

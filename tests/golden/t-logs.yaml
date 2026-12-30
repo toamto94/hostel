@@ -1,4 +1,13 @@
 connectors:
+  routing/logs:
+    default_pipelines:
+    - logs/tenant
+    error_mode: propagate
+    table:
+    - condition: log.attributes["hostel.namespace"] == nil
+      context: log
+      pipelines:
+      - logs/platform
   routing/tenant-dev-dc1-logs:
     table:
     - condition: IsMatch(otelcol.client.metadata["tenant_queue"][0], "[0-3]")
@@ -61,16 +70,6 @@ extensions:
       from_context: tenant_header_1
       key: X-Scope-OrgID
 processors:
-  filter/platform-logs:
-    error_mode: ignore
-    log_conditions:
-    - conditions:
-      - IsMatch(resource.attributes["k8s.namespace.name"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")
-  filter/tenant-logs:
-    error_mode: ignore
-    log_conditions:
-    - conditions:
-      - log.attributes["hostel.namespace"] == nil
   k8s_attributes:
     extract:
       labels:
@@ -169,15 +168,15 @@ processors:
       statements:
       - delete_matching_keys(log.attributes, "^hostel\\.")
   transform/tenant-logs:
-    error_mode: ignore
+    error_mode: propagate
     log_statements:
     - context: log
       statements:
       - delete_matching_keys(log.attributes, "^hostel\\.")
       - set(log.attributes["hostel.namespace"], resource.attributes["k8s.namespace.name"]) where IsMatch(resource.attributes["k8s.namespace.name"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")
-      - set(log.attributes["hostel.tenant"], ExtractPatterns(log.attributes["hostel.namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["tenant"]) where log.attributes["hostel.namespace"] != nil
       - set(log.attributes["hostel.dc"], ExtractPatterns(log.attributes["hostel.namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["dc"]) where log.attributes["hostel.namespace"] != nil
       - set(log.attributes["hostel.env"], ExtractPatterns(log.attributes["hostel.namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["env"]) where log.attributes["hostel.namespace"] != nil
+      - set(log.attributes["hostel.tenant"], ExtractPatterns(log.attributes["hostel.namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["tenant"]) where log.attributes["hostel.namespace"] != nil
 receivers:
   file_log:
     exclude:
@@ -200,31 +199,33 @@ service:
   - headers_setter/tenant
   - file_storage/queue
   pipelines:
-    logs/platform:
+    logs/entry:
       exporters:
-      - otlp_http/platform-logs-central
-      processors:
-      - memory_limiter
-      - k8s_attributes
-      - filter/platform-logs
-      - resource_detection/env
-      - resource/hostname
-      - queue_batch
-      receivers:
-      - file_log
-    logs/tenant:
-      exporters:
-      - routing/tenant-logs
+      - routing/logs
       processors:
       - memory_limiter
       - k8s_attributes
       - transform/tenant-logs
-      - filter/tenant-logs
+      receivers:
+      - file_log
+    logs/platform:
+      exporters:
+      - otlp_http/platform-logs-central
+      processors:
       - resource_detection/env
       - resource/hostname
       - queue_batch
       receivers:
-      - file_log
+      - routing/logs
+    logs/tenant:
+      exporters:
+      - routing/tenant-logs
+      processors:
+      - resource_detection/env
+      - resource/hostname
+      - queue_batch
+      receivers:
+      - routing/logs
     logs/tenant-dev-dc1:
       exporters:
       - routing/tenant-dev-dc1-logs

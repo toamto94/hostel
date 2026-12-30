@@ -388,7 +388,8 @@ on the node.
 | `processor_filter_*` with `unattributed` in `filter` | Pushed data without a known pod was **dropped**. | See [Pushed data](#pushed-data-otlp). |
 | `processor_filter_*` with `filter/claimed-namespace-metrics` | An own scrape job or a monitor delivered metrics whose `namespace` label names a tenant, and they were **dropped**. | If the job may do that, see [Own scrape jobs](metrics.md#own-scrape-jobs). |
 | `processor_filter_*` with `filter/old-events` | Normal after a restart: events that were already sent. | See [Kubernetes events](#kubernetes-events). |
-| `processor_filter_*` with `filter/tenant-*` or `filter/platform-*` | Normal: each path skips the data of the other one. | Nothing. |
+| `processor_filter_*` with `filter/pushed-label-metrics` | A pod outside the tenant namespaces pushed metrics whose `namespace` label names a tenant, and they were **dropped**. | Rename or remove the label in the app. |
+| `processor_filter_*` with exactly `filter/tenant-metrics`, `filter/tenant-logs`, `filter/platform-metrics` or `filter/platform-logs` | Normal in a collector that has only tenant or only platform destinations: it skips the other data. | Nothing. |
 
 ### 4. What does the collector log?
 

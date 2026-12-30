@@ -272,7 +272,7 @@ write to the collector's log. Args: collector, own (pipeline names from the valu
 {{- $pipelines := dig "service" "pipelines" dict .collector.config }}
 {{- range $signal := list "metrics" "logs" }}
 {{- $routed := list }}
-{{- range $path := list "platform" "tenant" "scraped" }}
+{{- range $path := list "entry" "platform" "tenant" "scraped" }}
 {{- $routed = concat $routed (dig (printf "%s/%s" $signal $path) "receivers" list $pipelines) }}
 {{- end }}
 {{- if or (hasKey $pipelines (printf "%s/platform" $signal)) (hasKey $pipelines (printf "%s/tenant" $signal)) }}
@@ -305,6 +305,20 @@ otelcol.client.addr != nil and otelcol.client.addr != ""
 {{- end }}
 
 {{/*
+Returns "true" if one of the receivers (a list) can be sent data, and "" if all of them
+only collect.
+*/}}
+{{- define "opentelemetry-kube-stack.receivesPushedData" -}}
+{{- $push := "" }}
+{{- range $receiver := . }}
+{{- if not (regexMatch "^(file_?log|journald|prometheus|k8s_?objects|k8s_?events|k8s_?cluster|kubelet_?stats|host_?metrics)(/|$)|^forward/scraped$" $receiver) }}
+{{- $push = "true" }}
+{{- end }}
+{{- end }}
+{{- $push }}
+{{- end }}
+
+{{/*
 Makes the connection the only source of the namespace of pushed data. Senders are
 free to set any resource attribute, `k8s_attributes` looks pods up by those
 attributes and never overwrites them, and a pod annotation can replace the
@@ -313,7 +327,7 @@ namespace it extracts. So these processors run before all others:
 2. `<k8s_attributes>/connection` sets the namespace from the client address only.
 3. `transform/pushed-namespace-*` accepts a claimed namespace if there is no known
    pod (host network, outside the cluster) and it is not a tenant namespace.
-4. `filter/<path>-unattributed-*` drops and counts what still has no namespace, such
+4. `filter/tenant-unattributed-*` drops and counts what still has no namespace, such
    as the first pushes of a new pod. It runs before `resource_detection`, which adds
    the collector's own namespace if the values override its `env` settings.
 5. `transform/pushed-node-*` runs after the last `resource_detection`, which adds the
@@ -321,17 +335,11 @@ namespace it extracts. So these processors run before all others:
    so only the `host.*` and `k8s.node.*` attributes it sent itself stay. Steps 1 and 3
    keep them as `mt.sender.*` until then.
 Not needed if all receivers only collect. Returns the new processor list. Args:
-collector, receivers, processors, signal, path, tenantNamespaceRegex.
+collector, receivers, processors, signal, tenantNamespaceRegex.
 */}}
 {{- define "opentelemetry-kube-stack.collector.addPushedIdentity" -}}
 {{- $config := .collector.config }}
-{{- $push := false }}
-{{- range $receiver := .receivers }}
-{{- if not (regexMatch "^(file_?log|journald|prometheus|k8s_?objects|k8s_?events|k8s_?cluster|kubelet_?stats|host_?metrics)(/|$)|^forward/scraped$" $receiver) }}
-{{- $push = true }}
-{{- end }}
-{{- end }}
-{{- if not $push }}
+{{- if not (include "opentelemetry-kube-stack.receivesPushedData" .receivers) }}
 {{- .processors | toYaml }}
 {{- else }}
 {{- $s := include "opentelemetry-kube-stack.multiTenantSignal" .signal | fromYaml }}
@@ -357,7 +365,7 @@ collector, receivers, processors, signal, path, tenantNamespaceRegex.
 {{- $claims := printf "transform/pushed-claims-%s" .signal }}
 {{- $connection := printf "%s/connection" (get .collector._componentNames "k8sattributes") }}
 {{- $namespace := printf "transform/pushed-namespace-%s" .signal }}
-{{- $filter := printf "filter/%s-unattributed-%s" .path .signal }}
+{{- $filter := printf "filter/tenant-unattributed-%s" .signal }}
 {{- $node := printf "transform/pushed-node-%s" .signal }}
 {{- $lastDetection := -1 }}
 {{- range $i, $processor := .processors }}
@@ -476,15 +484,20 @@ env:
 {{- end }}
 
 {{/*
-Adds `transform/objects-node` after `resource_detection` in every logs pipeline with a
-`k8s_objects` receiver. One collector reads the events and objects of the whole cluster,
+Adds `transform/objects-node` after `resource_detection` in every logs pipeline that gets
+data of a `k8s_objects` receiver, directly or through `logs/entry`. One collector reads the events and objects of the whole cluster,
 so its own node, which `resource_detection` adds, says nothing about them.
 Args: config (modified).
 */}}
 {{- define "opentelemetry-kube-stack.collector.removeNodeFromObjects" -}}
 {{- $name := "transform/objects-node" }}
+{{- $entry := dig "service" "pipelines" "logs/entry" "receivers" list .config }}
 {{- range $key, $pipeline := (dig "service" "pipelines" dict .config) }}
-{{- if and $pipeline (regexMatch "^logs(/|$)" $key) (regexMatch "(^| )k8s_?objects(/| |$)" (join " " $pipeline.receivers)) }}
+{{- $receivers := ($pipeline | default dict).receivers | default list }}
+{{- if has "routing/logs" $receivers }}
+{{- $receivers = concat $receivers $entry }}
+{{- end }}
+{{- if and (regexMatch "^logs(/|$)" $key) (regexMatch "(^| )k8s_?objects(/| |$)" (join " " $receivers)) }}
 {{- $processors := list }}
 {{- range $processor := $pipeline.processors }}
 {{- $processors = append $processors $processor }}
@@ -557,17 +570,22 @@ Args: collector, values (root values).
 {{- end }}
 {{- range $signal := $signals }}
 {{- $exporters := get $platformExporters $signal | default list }}
-{{- if and (dig "presets" (printf "platform%s" (title $signal)) "enabled" false $collector) $exporters }}
-{{- $_ := set $collector "config" (include "opentelemetry-kube-stack.collector.applyPlatformConfig" (dict "collector" $collector "signal" $signal "exporters" $exporters "steps" $platform.processors "tenantNamespaceRegex" $regex "nearMissRegex" $nearMissRegex) | fromYaml) }}
-{{- end }}
+{{- $toPlatform := and (dig "presets" (printf "platform%s" (title $signal)) "enabled" false $collector) (not (empty $exporters)) }}
 {{- $hasDestinations := false }}
 {{- range $destination := ($values.tenantDestinations | default list) }}
 {{- if get $destination.exporters $signal }}
 {{- $hasDestinations = true }}
 {{- end }}
 {{- end }}
-{{- if and (dig "presets" (printf "tenant%s" (title $signal)) "enabled" false $collector) $hasDestinations }}
-{{- $_ := set $collector "config" (include "opentelemetry-kube-stack.collector.applyTenantConfig" (dict "collector" $collector "signal" $signal "destinations" $values.tenantDestinations "headers" $values.tenantHeaders "metadata" $values.tenantMetadata "splitQueues" $values.splitTenantQueues "tenantNamespaceSelector" $values.tenantNamespaceSelector "tenantNamespaceRegex" $regex) | fromYaml) }}
+{{- $toTenants := and (dig "presets" (printf "tenant%s" (title $signal)) "enabled" false $collector) $hasDestinations }}
+{{- if or $toPlatform $toTenants }}
+{{- $_ := set $collector "config" (include "opentelemetry-kube-stack.collector.applyTenantDecision" (dict "collector" $collector "signal" $signal "toPlatform" $toPlatform "toTenants" $toTenants "tenantNamespaceSelector" $values.tenantNamespaceSelector "tenantNamespaceRegex" $regex) | fromYaml) }}
+{{- end }}
+{{- if $toPlatform }}
+{{- $_ := set $collector "config" (include "opentelemetry-kube-stack.collector.applyPlatformConfig" (dict "collector" $collector "signal" $signal "exporters" $exporters "steps" $platform.processors "nearMissRegex" $nearMissRegex) | fromYaml) }}
+{{- end }}
+{{- if $toTenants }}
+{{- $_ := set $collector "config" (include "opentelemetry-kube-stack.collector.applyTenantConfig" (dict "collector" $collector "signal" $signal "destinations" $values.tenantDestinations "headers" $values.tenantHeaders "metadata" $values.tenantMetadata "splitQueues" $values.splitTenantQueues "tenantNamespaceSelector" $values.tenantNamespaceSelector) | fromYaml) }}
 {{- end }}
 {{- end }}
 {{- $usesDisk := false }}
@@ -631,44 +649,116 @@ GOMEMLIMIT is set in the values. Args: collector, extraEnvs.
 {{- end }}
 
 {{/*
-Adds a `<signal>/platform` pipeline that reuses the signal pipeline's receivers and
-processors, drops data from tenant namespaces and unattributed pushed data, runs the
-processors of `platformDestination` and exports to its exporters.
+Decides once per item whether it belongs to a tenant, and to which. The decision is in the
+attributes `hostel.*`; data without `hostel.namespace` belongs to the platform. It is made
+right after `k8s_attributes`, before all processors from the values.
+- `<signal>/entry` has the receivers of the `<signal>` pipeline and its processors up to
+  the decision. The connector `routing/<signal>` then sends each item one way.
+- `<signal>/platform` and `<signal>/tenant` run the other processors. Their exporters are
+  added by `applyPlatformConfig` and `applyTenantConfig`.
+- If the collector needs only one of the two paths, that pipeline does everything itself
+  and drops the data of the other one.
+
+The Kubernetes-attributed resource namespace takes precedence over the metric `namespace`
+label, which only counts on scraped metrics, so data points cannot be routed into another
+tenant. Pushed data points that name a tenant there without belonging to it are dropped.
+Inbound `hostel.*` attributes are discarded.
+Args: collector, signal, toPlatform, toTenants, tenantNamespaceSelector, tenantNamespaceRegex.
+*/}}
+{{- define "opentelemetry-kube-stack.collector.applyTenantDecision" -}}
+{{- $config := .collector.config }}
+{{- $signal := .signal }}
+{{- $s := include "opentelemetry-kube-stack.multiTenantSignal" $signal | fromYaml }}
+{{- $a := printf "%s.attributes" $s.context }}
+{{- $path := ternary "tenant" "platform" .toTenants }}
+{{- $base := dig "service" "pipelines" $signal dict $config }}
+{{- if not $base.receivers }}
+{{- fail (printf "presets.%s%s requires a '%s' pipeline with receivers" $path (title $signal) $signal) }}
+{{- end }}
+{{- if not .tenantNamespaceRegex }}
+{{- if .toPlatform }}
+{{- fail (printf "platformDestination.exporters.%s requires tenantNamespaceSelector.pattern; without it tenant %s would be exported to the platform backend" $signal $signal) }}
+{{- end }}
+{{- fail "tenantDestinations requires tenantNamespaceSelector.pattern" }}
+{{- end }}
+{{- $regex := include "opentelemetry-kube-stack.ottlString" .tenantNamespaceRegex }}
+{{- $pushed := include "opentelemetry-kube-stack.pushedCondition" . }}
+
+{{- $statements := list (printf "delete_matching_keys(%s, \"^hostel\\\\.\")" $a) }}
+{{- if eq $signal "metrics" }}
+{{- $statements = append $statements (printf "set(%s[\"hostel.namespace\"], %s[\"namespace\"]) where IsMatch(%s[\"namespace\"], \"%s\") and not (%s)" $a $a $a $regex $pushed) }}
+{{- end }}
+{{- $statements = append $statements (printf "set(%s[\"hostel.namespace\"], resource.attributes[\"k8s.namespace.name\"]) where IsMatch(resource.attributes[\"k8s.namespace.name\"], \"%s\")" $a $regex) }}
+{{- $hasTenantGroup := and (eq (dig "matchType" "prefix" .tenantNamespaceSelector) "regex") (regexMatch `\(\?P?<tenant>` .tenantNamespaceSelector.pattern) }}
+{{- range $name, $attribute := omit (include "opentelemetry-kube-stack.tenantVariables" .tenantNamespaceSelector | fromYaml) "namespace" }}
+{{- $value := printf "ExtractPatterns(%s[\"hostel.namespace\"], \"%s\")[\"%s\"]" $a $regex $name }}
+{{- if and (eq $name "tenant") (not $hasTenantGroup) }}
+{{- $value = printf "%s[\"hostel.namespace\"]" $a }}
+{{- end }}
+{{- $statements = append $statements (printf "set(%s[\"%s\"], %s) where %s[\"hostel.namespace\"] != nil" $a $attribute $value $a) }}
+{{- end }}
+{{- $transform := printf "transform/tenant-%s" $signal }}
+{{- $filter := printf "filter/%s-%s" $path $signal }}
+{{- $labelFilter := "filter/pushed-label-metrics" }}
+{{- $isPlatform := printf "%s[\"hostel.namespace\"] == nil" $a }}
+{{- /* error_mode propagate: data is rejected rather than passed on without a decision. */}}
+{{- $processors := dict $transform (dict "error_mode" "propagate" $s.statements (list (dict "context" $s.context "statements" $statements))) }}
+{{- $decision := list $transform }}
+{{- if and .toPlatform (eq $signal "metrics") (include "opentelemetry-kube-stack.receivesPushedData" $base.receivers) }}
+{{- $_ := set $processors $labelFilter (dict "error_mode" "propagate" $s.conditions (list (dict "conditions" (list (printf "%s and IsMatch(%s[\"namespace\"], \"%s\")" $isPlatform $a $regex))))) }}
+{{- $decision = append $decision $labelFilter }}
+{{- end }}
+{{- if not (and .toPlatform .toTenants) }}
+{{- $_ := set $processors $filter (dict "error_mode" "propagate" $s.conditions (list (dict "conditions" (list (.toTenants | ternary $isPlatform (printf "not (%s)" $isPlatform)))))) }}
+{{- $decision = append $decision $filter }}
+{{- end }}
+{{- $_ := set $config "processors" (mustMergeOverwrite ($config.processors | default dict) $processors) }}
+
+{{- $all := include "opentelemetry-kube-stack.insertAfterIdentity" (dict "processors" ($base.processors | default list) "insert" $decision) | fromYamlArray }}
+{{- $all = include "opentelemetry-kube-stack.collector.addPushedIdentity" (dict "collector" .collector "receivers" $base.receivers "processors" $all "signal" $signal "tenantNamespaceRegex" .tenantNamespaceRegex) | fromYamlArray }}
+{{- $pipelines := $config.service.pipelines }}
+{{- if and .toPlatform .toTenants }}
+{{- $split := 0 }}
+{{- range $i, $processor := $all }}
+{{- if eq $processor (last $decision) }}
+{{- $split = add1 $i | int }}
+{{- end }}
+{{- end }}
+{{- $routing := printf "routing/%s" $signal }}
+{{- $platform := printf "%s/platform" $signal }}
+{{- $tenant := printf "%s/tenant" $signal }}
+{{- $_ := set $config "connectors" (mustMergeOverwrite ($config.connectors | default dict) (dict $routing (dict "error_mode" "propagate" "default_pipelines" (list $tenant) "table" (list (dict "context" $s.context "condition" $isPlatform "pipelines" (list $platform)))))) }}
+{{- $_ := set $pipelines (printf "%s/entry" $signal) (dict "receivers" (deepCopy $base.receivers) "processors" (slice $all 0 $split) "exporters" (list $routing)) }}
+{{- $_ := set $pipelines $platform (dict "receivers" (list $routing) "processors" (slice $all $split)) }}
+{{- $_ := set $pipelines $tenant (dict "receivers" (list $routing) "processors" (slice $all $split)) }}
+{{- else }}
+{{- $_ := set $pipelines (printf "%s/%s" $signal $path) (dict "receivers" (deepCopy $base.receivers) "processors" $all) }}
+{{- end }}
+{{- $config | toYaml }}
+{{- end }}
+
+{{/*
+Adds the processors and exporters of `platformDestination` to the `<signal>/platform`
+pipeline, which only gets data outside tenant namespaces.
 */}}
 {{- define "opentelemetry-kube-stack.collector.applyPlatformConfig" -}}
 {{- $config := .collector.config }}
 {{- $signal := .signal }}
-{{- $s := include "opentelemetry-kube-stack.multiTenantSignal" $signal | fromYaml }}
-{{- $base := dig "service" "pipelines" $signal dict $config }}
-{{- if not $base.receivers }}
-{{- fail (printf "presets.platform%s requires a '%s' pipeline with receivers" (title $signal) $signal) }}
-{{- end }}
-{{- if not .tenantNamespaceRegex }}
-{{- fail (printf "platformDestination.exporters.%s requires tenantNamespaceSelector.pattern; without it tenant %s would be exported to the platform backend" $signal $signal) }}
-{{- end }}
 {{- $exporterNames := include "opentelemetry-kube-stack.collector.addExporters" (dict "collector" .collector "config" $config "exporters" .exporters "kind" (printf "platform-%s" $signal) "valuesKey" (printf "platformDestination.exporters.%s" $signal)) | fromYamlArray }}
-{{- $ottlRegex := include "opentelemetry-kube-stack.ottlString" .tenantNamespaceRegex }}
-{{- $condition := printf "IsMatch(resource.attributes[\"k8s.namespace.name\"], \"%s\")" $ottlRegex }}
-{{- if eq $signal "metrics" }}
-{{- $condition = printf "%s or IsMatch(datapoint.attributes[\"namespace\"], \"%s\")" $condition $ottlRegex }}
-{{- end }}
-{{- $filter := printf "filter/platform-%s" $signal }}
-{{- $_ := set $config "processors" (mustMergeOverwrite ($config.processors | default dict) (dict $filter (dict "error_mode" "ignore" $s.conditions (list (dict "conditions" (list $condition)))))) }}
-{{- $processors := include "opentelemetry-kube-stack.insertAfterIdentity" (dict "processors" ($base.processors | default list) "insert" (list $filter)) | fromYamlArray }}
-{{- $processors = include "opentelemetry-kube-stack.collector.addPushedIdentity" (dict "collector" .collector "receivers" $base.receivers "processors" $processors "signal" $signal "path" "platform" "tenantNamespaceRegex" .tenantNamespaceRegex) | fromYamlArray }}
-{{- $_ := set $config.service.pipelines (printf "%s/platform" $signal) (dict "receivers" (deepCopy $base.receivers) "processors" $processors "exporters" $exporterNames) }}
+{{- $pipeline := get $config.service.pipelines (printf "%s/platform" $signal) }}
+{{- $_ := set $pipeline "exporters" $exporterNames }}
 {{- $steps := include "opentelemetry-kube-stack.destinationSteps" (dict "processors" .steps "signal" $signal "config" $config "valuesKey" "platformDestination") | fromYamlArray }}
 {{- if .nearMissRegex }}
 {{- include "opentelemetry-kube-stack.collector.applyNearMiss" (dict "config" $config "signal" $signal "regex" .nearMissRegex "steps" $steps) }}
 {{- else if $steps }}
-{{- $_ := set (get $config.service.pipelines (printf "%s/platform" $signal)) "processors" (concat $processors $steps) }}
+{{- $_ := set $pipeline "processors" (concat $pipeline.processors $steps) }}
 {{- end }}
 {{- $config | toYaml }}
 {{- end }}
 
 {{/*
 Reports data in the `<signal>/platform` pipeline whose namespace only looks like a
-tenant namespace. `filter/platform-<signal>` has already removed the tenants there.
+tenant namespace. Data of tenants does not get there.
 - `count/near-miss` counts the items per namespace, and `metrics/near-miss` writes the
   counts to the collector's log. Only names and numbers get there, no tenant data.
 - With processors in `platformDestination`, `<signal>/platform` no longer exports itself.
@@ -784,9 +874,8 @@ attributes path, e.g. `log.attributes`).
 
 {{/*
 Adds the tenant path for a signal (`metrics` or `logs`):
-- `<signal>/tenant`: same receivers and processors as `<signal>`; right after
-  `k8s_attributes` it derives the tenant attributes (`hostel.*`) and drops non-tenant data, then hands
-  data to the `routing/tenant-<signal>` connector.
+- `<signal>/tenant`, which `applyTenantDecision` has added, hands its data to the
+  `routing/tenant-<signal>` connector.
 - `<signal>/tenant-<destination>`: one per `tenantDestinations` entry with
   exporters for the signal (first match wins); splits requests per header value,
   runs the `processors` of the destination, which can read `hostel.*`, and exports with `tenantHeaders`. With `splitTenantQueues`, it hands them to
@@ -797,28 +886,14 @@ Adds the tenant path for a signal (`metrics` or `logs`):
   destination without exporters for the signal), counted by a sampled debug
   exporter and dropped.
 
-The Kubernetes-attributed resource namespace takes precedence over the metric
-`namespace` label, which only counts on scraped metrics, so data points cannot be
-routed into another tenant.
-Inbound `hostel.*` attributes are discarded and the attributes are removed before export.
+The `hostel.*` attributes are removed before export.
 */}}
 {{- define "opentelemetry-kube-stack.collector.applyTenantConfig" -}}
 {{- $config := .collector.config }}
 {{- $signal := .signal }}
 {{- $s := include "opentelemetry-kube-stack.multiTenantSignal" $signal | fromYaml }}
 {{- $a := printf "%s.attributes" $s.context }}
-{{- $base := dig "service" "pipelines" $signal dict $config }}
-{{- if not $base.receivers }}
-{{- fail (printf "presets.tenant%s requires a '%s' pipeline with receivers" (title $signal) $signal) }}
-{{- end }}
-{{- if not .tenantNamespaceRegex }}
-{{- fail "tenantDestinations requires tenantNamespaceSelector.pattern" }}
-{{- end }}
 {{- $vars := include "opentelemetry-kube-stack.tenantVariables" .tenantNamespaceSelector | fromYaml }}
-{{- $regex := include "opentelemetry-kube-stack.ottlString" .tenantNamespaceRegex }}
-{{- $hasTenantGroup := and (eq (dig "matchType" "prefix" .tenantNamespaceSelector) "regex") (regexMatch `\(\?P?<tenant>` .tenantNamespaceSelector.pattern) }}
-{{- $transform := printf "transform/tenant-%s" $signal }}
-{{- $filter := printf "filter/tenant-%s" $signal }}
 {{- $cleanup := printf "transform/tenant-cleanup-%s" $signal }}
 {{- $partitioning := printf "partitioning/tenant-%s" $signal }}
 {{- $routing := printf "routing/tenant-%s" $signal }}
@@ -864,25 +939,7 @@ Inbound `hostel.*` attributes are discarded and the attributes are removed befor
 {{- $_ := set $partitionKeys $queueKey (printf "Substring(MD5(%s[\"hostel.tenant\"]), 0, 1)" $a) }}
 {{- end }}
 
-{{- /* Tenant attributes, filter and cleanup. */}}
-{{- $statements := list (printf "delete_matching_keys(%s, \"^hostel\\\\.\")" $a) }}
-{{- if eq $signal "metrics" }}
-{{- $statements = append $statements (printf "set(%s[\"hostel.namespace\"], %s[\"namespace\"]) where IsMatch(%s[\"namespace\"], \"%s\") and not (%s)" $a $a $a $regex (include "opentelemetry-kube-stack.pushedCondition" .)) }}
-{{- end }}
-{{- $statements = append $statements (printf "set(%s[\"hostel.namespace\"], resource.attributes[\"k8s.namespace.name\"]) where IsMatch(resource.attributes[\"k8s.namespace.name\"], \"%s\")" $a $regex) }}
-{{- if $hasTenantGroup }}
-{{- $statements = append $statements (printf "set(%s[\"hostel.tenant\"], ExtractPatterns(%s[\"hostel.namespace\"], \"%s\")[\"tenant\"]) where %s[\"hostel.namespace\"] != nil" $a $a $regex $a) }}
-{{- else }}
-{{- $statements = append $statements (printf "set(%s[\"hostel.tenant\"], %s[\"hostel.namespace\"]) where %s[\"hostel.namespace\"] != nil" $a $a $a) }}
-{{- end }}
-{{- range $name, $attribute := $vars }}
-{{- if not (has $name (list "namespace" "tenant")) }}
-{{- $statements = append $statements (printf "set(%s[\"%s\"], ExtractPatterns(%s[\"hostel.namespace\"], \"%s\")[\"%s\"]) where %s[\"hostel.namespace\"] != nil" $a $attribute $a $regex $name $a) }}
-{{- end }}
-{{- end }}
 {{- $processors := dict
-  $transform (dict "error_mode" "ignore" $s.statements (list (dict "context" $s.context "statements" $statements)))
-  $filter (dict "error_mode" "ignore" $s.conditions (list (dict "conditions" (list (printf "%s[\"hostel.namespace\"] == nil" $a)))))
   $cleanup (dict "error_mode" "ignore" $s.statements (list (dict "context" $s.context "statements" (list (printf "delete_matching_keys(%s, \"^hostel\\\\.\")" $a)))))
 }}
 {{- if $partitionKeys }}
@@ -990,10 +1047,7 @@ Inbound `hostel.*` attributes are discarded and the attributes are removed befor
 {{- $_ := set $pipelines $unmatched (dict "receivers" (list $routing) "processors" (list $cleanup) "exporters" (list "debug/tenant-unmatched")) }}
 {{- $_ := set $config "connectors" (mustMergeOverwrite ($config.connectors | default dict) (dict $routing (dict "error_mode" "ignore" "table" $routes "default_pipelines" (list $unmatched)))) }}
 
-{{- /* Entry pipeline. */}}
-{{- $entryProcessors := include "opentelemetry-kube-stack.insertAfterIdentity" (dict "processors" ($base.processors | default list) "insert" (list $transform $filter)) | fromYamlArray }}
-{{- $entryProcessors = include "opentelemetry-kube-stack.collector.addPushedIdentity" (dict "collector" .collector "receivers" $base.receivers "processors" $entryProcessors "signal" $signal "path" "tenant" "tenantNamespaceRegex" .tenantNamespaceRegex) | fromYamlArray }}
-{{- $_ := set $pipelines (printf "%s/tenant" $signal) (dict "receivers" (deepCopy $base.receivers) "processors" $entryProcessors "exporters" (list $routing)) }}
+{{- $_ := set (get $pipelines (printf "%s/tenant" $signal)) "exporters" (list $routing) }}
 {{- $config | toYaml }}
 {{- end }}
 
