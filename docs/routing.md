@@ -39,6 +39,11 @@ For your own jobs that report on other namespaces, see
   the first pushes of a new pod, and pushes from host-network pods or from outside the
   cluster, unless they set `k8s.namespace.name` to a namespace that is not a tenant
   namespace.
+- **A tenant can push forged data to the platform backend this way.** In the first moments
+  of a new pod, the collector does not know it yet. If the pod then claims a platform
+  namespace such as `kube-system`, its data arrives in the platform backend as if it came
+  from there. So don't trust the namespace of pushed data in the platform backend, for
+  example in alerts. Claiming the namespace of another tenant does not work.
 - The collector counts dropped data in `otelcol_processor_filter_logs_filtered` and
   `otelcol_processor_filter_datapoints_filtered`, with a `filter` label containing
   `unattributed`.
