@@ -4990,7 +4990,7 @@
       "additionalProperties": false,
       "properties": {
         "trustedSenders": {
-          "description": "User names (`basicauth` extension) of senders that may push data without being a known pod.",
+          "description": "User names (`basic_auth` extension) of senders that may push data without being a known pod.",
           "type": "array",
           "items": {
             "type": "string",

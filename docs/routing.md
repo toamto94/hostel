@@ -99,16 +99,16 @@ collectors:
       - {name: push-users, mountPath: /etc/push-users, readOnly: true}
     config:
       extensions:
-        basicauth/push:
+        basic_auth/push:
           htpasswd: {file: /etc/push-users/htpasswd}
       receivers:
         otlp/trusted:
           protocols:
             http:
               endpoint: 0.0.0.0:4319
-              auth: {authenticator: basicauth/push}
+              auth: {authenticator: basic_auth/push}
       service:
-        extensions: [basicauth/push]
+        extensions: [basic_auth/push]
         pipelines:
           metrics: {receivers: [otlp, otlp/trusted]}
           logs: {receivers: [otlp, otlp/trusted]}

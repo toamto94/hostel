@@ -5,7 +5,7 @@
   that claimed `kube-system` got 19 of 200 log lines and a metric into the platform backend.
 - Tom decided (2026-12-30) to drop such data by default. This replaces the rule of 2026-12-28.
 - `platformDestination.trustedSenders` (user names, empty by default) accepts it again from
-  senders that a receiver has authenticated with the `basicauth` extension. Without it, the steps
+  senders that a receiver has authenticated with the `basic_auth` extension. Without it, the steps
   that handled the claims are not rendered, so the default configuration has four processors
   fewer.
 - Rejected:
@@ -19,7 +19,10 @@
 - Validated: render tests, and routing tests with the real Collector 0.167.0 and the example of
   docs/routing.md. New cluster test: 20 new tenant pods push at once and claim `kube-system`.
   The cluster tests run on the pull request.
-- Found on the way: a push counts in `otelcol_receiver_refused_*` if its sender disappears before
-  the answer (reproduced with the real Collector). So `HostelCollectorShortOfMemory` can also
-  see pods that are killed while they push. The new cluster test avoids it; the alert is
+- The new cluster test fails on `main` without this change, as it should.
+- Found on the way: a push counts in `otelcol_receiver_refused_*` if its sender gives up or
+  disappears before the answer (`context canceled` in `queue_batch`). So
+  `HostelCollectorShortOfMemory` can also fire without a lack of memory. The first version of the
+  new cluster test caused that on GitHub: its many pods gave up after 5 seconds. Reproduced in kind by
+  pausing the node for 8 seconds; the new version causes no refused data then. The alert is
   unchanged.
