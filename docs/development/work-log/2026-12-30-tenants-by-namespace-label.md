@@ -25,7 +25,7 @@
   the platform.
 - Found by the tests: OTTL treats two missing attributes as equal, which added empty `hostel.*`
   labels to platform metrics. The statements now check for a namespace first.
-- Validated: render, permission and routing tests with the real Collector (180 tests), among
+- Validated: render, permission and routing tests with the real Collector (185 tests), among
   them container CPU and memory metrics, forged attributes, and missing, empty and
   contradicting labels. In a kind cluster with Kubernetes 1.37, all 11 cluster tests,
   including a tenant found only by its labels, its ServiceMonitor, and the admission policy.
