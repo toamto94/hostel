@@ -93,6 +93,28 @@ exporter, are left out when a platform or tenant path replaces them. Give such a
 pipeline another `debug` exporter to keep it. Any other exporter there stops the
 installation with an error, because it would receive the data of all tenants.
 
+## Limit the metrics of one pod
+
+By default, a pod with the annotation `prometheus.io/scrape: "true"` can expose any number of
+series. A very large metrics page can fill the memory of the collector on its node, which
+then also refuses the metrics of other pods. To set a limit per pod:
+
+```yaml
+collectors:
+  daemon:
+    config:
+      receivers:
+        prometheus/pod_annotations:
+          config:
+            global:
+              sample_limit: 50000
+```
+
+A pod above the limit loses **all** its scraped metrics, not only the surplus. Its `up` metric is
+then 0, and the collector logs `sample limit exceeded`. Choose a limit well above your largest
+normal pod: `scrape_samples_post_metric_relabeling` shows how many series each pod has, also
+above the limit. Both metrics are in the backend that gets the metrics of the pod.
+
 ## Alerts for lost data
 
 The `daemon` collector scrapes the metrics of all collectors on its node (job
