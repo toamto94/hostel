@@ -14,7 +14,7 @@ No values change. All collectors restart.
 - If you add a receiver to `metrics/platform` or `metrics/tenant` directly, add it to the
   `metrics` pipeline instead. The same applies to logs.
 
-## hostel 0.2.0 to the next version
+## hostel 0.2.0 to 0.3.0
 
 Values with `platformExporters` or `nearMiss.action: drop` stop the upgrade with an error
 until you change them as described here. All collectors restart.
