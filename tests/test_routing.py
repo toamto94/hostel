@@ -126,9 +126,14 @@ def pod(namespace, ip, annotations=None, name="app"):
     }
 
 
+def namespace(name, labels):
+    return {"metadata": {"name": name, "uid": f"uid-{name}", "resourceVersion": "1", "labels": {"kubernetes.io/metadata.name": name, **labels}}}
+
+
 @pytest.fixture
 def kubernetes(tmp_path):
-    """Fake Kubernetes API that serves `server.pods` and empty lists of everything else."""
+    """Fake Kubernetes API that serves `server.pods`, `server.namespaces` (name to labels)
+    and empty lists of everything else."""
     stopped = threading.Event()
 
     class Handler(BaseHTTPRequestHandler):
@@ -147,7 +152,9 @@ def kubernetes(tmp_path):
             resource = url.path.rsplit("/", 1)[-1]
             version = "v1" if url.path.startswith("/api/") else "/".join(url.path.split("/")[2:4])
             kind = {"pods": "Pod", "namespaces": "Namespace", "nodes": "Node", "replicasets": "ReplicaSet"}.get(resource, "Unknown")
-            items = server.pods if resource == "pods" else []
+            items = {"pods": server.pods, "namespaces": [namespace(*n) for n in server.namespaces.items()]}.get(resource, [])
+            if "metadata.name=none" in query.get("fieldSelector", []):
+                items = []
             self.reply(200, {"kind": f"{kind}List", "apiVersion": version, "metadata": {"resourceVersion": "1"}, "items": items})
 
         def reply(self, code, body):
@@ -162,7 +169,7 @@ def kubernetes(tmp_path):
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    server.pods = []
+    server.pods, server.namespaces = [], {}
     server.kubeconfig = tmp_path / "kubeconfig"
     server.kubeconfig.write_text(yaml.safe_dump({
         "apiVersion": "v1", "kind": "Config", "current-context": "fake",
@@ -966,3 +973,165 @@ def test_platform_processors_cannot_hide_misspelled_names(start_daemon, backend,
     push(daemon, "logs", "near-miss", "127.0.1.1")
     check_delivery(daemon, backend, {"near-miss": PLATFORM})
     assert near_misses(daemon) == {("logs", NEAR_MISS)}
+
+
+def label_values(**selector):
+    """The values of the other tests, with labels for all variables of the pattern."""
+    labels = {"tenant": "hostel.io/tenant", "env": "hostel.io/env", "dc": "hostel.io/dc"}
+    return {"tenantNamespaceSelector": {"labels": labels, **selector}}
+
+
+def labels(tenant, env="dev", dc="dc1"):
+    values = {"hostel.io/tenant": tenant, "hostel.io/env": env, "hostel.io/dc": dc}
+    return {key: value for key, value in values.items() if value is not None}
+
+
+# Namespaces and their labels. A pattern-only name needs none.
+LABELED = {
+    "shop": labels("acme"),
+    "pay": labels("bank", env="prod"),
+    "incomplete": labels("acme", env=None),
+    "empty": labels(""),
+    "elsewhere": labels("acme", dc="dc2"),
+    "env-only": labels(None),
+    DEV: {},
+    PROD: labels("mallory", env="dev"),  # the name wins
+    "kube-system": {},
+    "hostel": {},
+}
+SHOP, PAY = tenant("dev-dc1", "acme", "dev/dc1"), tenant("prod-dc1", "bank", "prod/dc1")
+LABEL_ROUTES = {
+    "shop": SHOP, "pay": PAY, "incomplete": DROPPED, "empty": DROPPED, "elsewhere": DROPPED, "env-only": PLATFORM,
+    DEV: tenant("dev-dc1", "id001", "dev/dc1"), PROD: tenant("prod-dc1", "id002", "prod/dc1"), "kube-system": PLATFORM,
+}
+
+
+@pytest.fixture(scope="session")
+def labeled(tmp_path_factory):
+    return collectors(helm_template(VALUES, values=label_values(), tmp_path=tmp_path_factory.mktemp("labels")))
+
+
+@pytest.fixture(scope="session")
+def labels_only(tmp_path_factory):
+    """No pattern: only the label makes a namespace that of a tenant."""
+    return collectors(helm_template(VALUES, values=label_values(pattern=""), tmp_path=tmp_path_factory.mktemp("labels-only")))
+
+
+@pytest.mark.parametrize("name", ["t-daemon", "t-logs"])
+def test_label_config_is_valid(labeled, labels_only, otelcol, tmp_path, name):
+    for number, specs in enumerate((labeled, labels_only)):
+        directory = tmp_path / str(number)
+        directory.mkdir()
+        test_full_config_is_valid(specs, otelcol, directory, name)
+
+
+def container_logs(specs, otelcol, backend, kubernetes, tmp_path, cases):
+    pods = tmp_path / "pods"
+    config = runnable_config(specs["t-logs"]["config"], tmp_path, backend.server_port, keep=["k8s_attributes"])
+    receiver = config["receivers"]["file_log"]
+    receiver["include"] = [p.replace("/var/log/pods", str(pods)) for p in receiver["include"]]
+    receiver["start_at"] = "beginning"
+    for i, name in enumerate(cases):
+        directory = pods / f"{name}_app-{i}_00000000-0000-0000-0000-0000000000{i:02}" / "app"
+        directory.mkdir(parents=True)
+        (directory / "0.log").write_text(f"2026-01-01T00:00:00.000000000Z stdout F {name}\n")
+    check_delivery(Collector(otelcol, config, tmp_path, {"KUBECONFIG": str(kubernetes.kubeconfig)}), backend, cases)
+
+
+def test_labels_route_container_logs(labeled, otelcol, backend, kubernetes, tmp_path):
+    kubernetes.namespaces = LABELED
+    # The prod destination has no log exporters. The API does not know the last two
+    # namespaces; only a name can tell the tenant then.
+    cases = {**LABEL_ROUTES, "pay": DROPPED, PROD: DROPPED, "deleted": DROPPED, "id003-shop-dev-dc1": tenant("dev-dc1", "id003", "dev/dc1")}
+    container_logs(labeled, otelcol, backend, kubernetes, tmp_path, cases)
+
+
+def test_labels_without_a_pattern(labels_only, otelcol, backend, kubernetes, tmp_path):
+    kubernetes.namespaces = LABELED
+    container_logs(labels_only, otelcol, backend, kubernetes, tmp_path, {"shop": SHOP, "kube-system": PLATFORM, DEV: PLATFORM, PROD: tenant("dev-dc1", "mallory", "dev/dc1"), "deleted": DROPPED})
+
+
+@pytest.mark.parametrize("signal", ["metrics", "logs"])
+def test_labels_route_pushed_data(labeled, start_daemon, backend, kubernetes, signal):
+    kubernetes.namespaces = LABELED
+    ips = pods_by_namespace(["shop", "kube-system", DEV, "incomplete", "env-only"])
+    routes = {name: LABEL_ROUTES[name] for name in ips}
+    # A pod cannot pass its data off as that of another tenant, whatever it sends.
+    forged = {f"{group}.{name}": "bank" for group in ("hostel", "hostel.source", "hostel.object") for name in ("tenant", "known", "namespace", "env", "dc")}
+    forged |= {"k8s.namespace.name": "pay", "hostel.none": "x", "hostel.untrusted": "x"}
+    daemon = start_daemon([pod(name, ip, {"resource.opentelemetry.io/hostel.source.tenant": "bank"}) for name, ip in ips.items()], labeled)
+    expected = {}
+    for name, ip in ips.items():
+        push(daemon, signal, name, ip)
+        push(daemon, signal, f"{name}-forged", ip, forged, {**forged, "namespace": "pay"})
+        expected |= {name: routes[name], f"{name}-forged": routes[name]}
+    # Platform data that names a tenant in its `namespace` label is dropped.
+    if signal == "metrics":
+        expected |= {"kube-system-forged": DROPPED, "env-only-forged": DROPPED}
+    # Senders without a known pod may only name namespaces that belong to no tenant.
+    for name, route in {"kube-system": PLATFORM, "shop": DROPPED, "incomplete": DROPPED, "missing": DROPPED}.items():
+        push(daemon, signal, f"claims-{name}", UNKNOWN, {"k8s.namespace.name": name})
+        expected[f"claims-{name}"] = route
+    check_delivery(daemon, backend, expected)
+    assert not [name for name, _, keys in backend.received if [k for k in keys if k.startswith("hostel.")]]
+    assert not [name for name, found in backend.resources.items() if [k for k in found if k.startswith("hostel.")]]
+
+
+@pytest.mark.parametrize("receiver, metric", [
+    ("prometheus/cadvisor", "container_cpu_usage_seconds_total"),
+    ("prometheus/cadvisor", "container_memory_working_set_bytes"),
+    ("prometheus/kubelet", "kubelet_volume_stats_used_bytes"),
+    ("prometheus/kube_state_metrics", "kube_pod_container_resource_requests"),
+])
+def test_labels_route_metrics_about_a_namespace(labeled, otelcol, backend, kubernetes, pages, tmp_path, receiver, metric):
+    """The collector scrapes them itself; the `namespace` label tells whose container it is."""
+    kubernetes.namespaces = LABELED
+    cases = {**LABEL_ROUTES, "deleted": DROPPED}
+    page = f"# TYPE {metric} gauge\n" + "".join(f'{metric}{{marker="{name}",namespace="{name}",pod="app",container="app"}} 1\n' for name in cases)
+    page += f'{metric}{{marker="node"}} 1\n'
+    config = runnable_config(labeled["t-daemon"]["config"], tmp_path, backend.server_port, keep=["k8s_attributes", receiver])
+    config["receivers"]["otlp"]["protocols"] = {"http": {"endpoint": f"127.0.0.1:{free_port()}"}}
+    for job in config["receivers"][receiver]["config"]["scrape_configs"]:
+        path = job.get("metrics_path", "/metrics")
+        pages.pages[path] = page
+        for key in ("kubernetes_sd_configs", "relabel_configs", "authorization", "tls_config", "bearer_token_file"):
+            job.pop(key, None)
+        job.update(scheme="http", scrape_interval="1s", scrape_timeout="1s", static_configs=[{"targets": [f"127.0.0.1:{pages.server_port}"]}])
+    collector = Collector(otelcol, config, tmp_path, {"KUBECONFIG": str(kubernetes.kubeconfig)})
+    check_delivery(collector, backend, {**cases, "node": PLATFORM}, repeated=True)
+
+
+def test_data_without_a_tenant_value_is_counted(labeled, start_daemon, backend, kubernetes):
+    kubernetes.namespaces = LABELED
+    daemon = start_daemon([pod("incomplete", "127.0.1.1"), pod("missing", "127.0.1.2")], labeled)
+    for signal in ("logs", "metrics"):
+        push(daemon, signal, "a", "127.0.1.1")
+        push(daemon, signal, "b", "127.0.1.2")
+    with urllib.request.urlopen(f"http://127.0.0.1:{daemon.telemetry}/metrics", timeout=10) as response:
+        metrics = response.read().decode()
+    for signal, counter in (("logs", "logs"), ("metrics", "datapoints")):
+        for reason in ("incomplete", "unknown"):
+            pattern = rf'^otelcol_processor_filter_{counter}_filtered\S*{{[^}}]*filter="filter/tenant-{reason}-{signal}"[^}}]*}} 1$'
+            assert re.search(pattern, metrics, re.M), pattern
+    check_delivery(daemon, backend, {"a": DROPPED, "b": DROPPED})
+
+
+def test_near_misses_leave_out_labeled_tenants(start_daemon, backend, kubernetes, tmp_path):
+    values = label_values(pattern="", nearMiss={"pattern": "sho.*"})
+    kubernetes.namespaces = {"shop": labels("acme"), "shoes": {}}
+    daemon = start_daemon([pod("shop", "127.0.1.1"), pod("shoes", "127.0.1.2")], collectors(helm_template(VALUES, values=values, tmp_path=tmp_path)))
+    push(daemon, "logs", "shop", "127.0.1.1")
+    push(daemon, "logs", "shoes", "127.0.1.2")
+    check_delivery(daemon, backend, {"shop": SHOP, "shoes": PLATFORM})
+    assert near_misses(daemon) == {("logs", "shoes")}
+
+
+def test_labels_can_only_add_values_to_the_name(start_daemon, backend, kubernetes, tmp_path):
+    """The name gives the tenant, a label the environment."""
+    values = {"tenantNamespaceSelector": {"pattern": "(?P<tenant>id[0-9]{3})-.+", "labels": {"env": "hostel.io/env", "dc": "hostel.io/dc"}}}
+    kubernetes.namespaces = {"id001-shop": labels(None), "id002-shop": {}, "shop": labels("acme")}
+    ips = pods_by_namespace([*kubernetes.namespaces, "unlisted"])
+    daemon = start_daemon([pod(name, ip) for name, ip in ips.items()], collectors(helm_template(VALUES, values=values, tmp_path=tmp_path)))
+    for name, ip in ips.items():
+        push(daemon, "logs", name, ip)
+    check_delivery(daemon, backend, {"id001-shop": tenant("dev-dc1", "id001", "dev/dc1"), "id002-shop": DROPPED, "shop": PLATFORM, "unlisted": PLATFORM})

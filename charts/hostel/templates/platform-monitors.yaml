@@ -2,8 +2,16 @@
 {{- if $monitors.enabled }}
 {{- include "opentelemetry-kube-stack.removedValues" .Values }}
 {{- $regex := include "opentelemetry-kube-stack.tenantNamespaceRegex" .Values }}
-{{- if not $regex }}
-{{- fail "platformMonitors.enabled requires tenantNamespaceSelector.pattern; without it tenants could use the label too" }}
+{{- $tenantLabel := (include "opentelemetry-kube-stack.tenantLabels" .Values | fromYaml).tenant }}
+{{- if not (or $regex $tenantLabel) }}
+{{- fail "platformMonitors.enabled requires tenantNamespaceSelector.pattern or labels.tenant; without them tenants could use the label too" }}
+{{- end }}
+{{- $platformOnly := list }}
+{{- if $regex }}
+{{- $platformOnly = append $platformOnly (printf "!request.namespace.matches(\"%s\")" (include "opentelemetry-kube-stack.ottlString" $regex)) }}
+{{- end }}
+{{- if $tenantLabel }}
+{{- $platformOnly = append $platformOnly (printf "!(\"%s\" in namespaceObject.metadata.?labels.orValue({}))" $tenantLabel) }}
 {{- end }}
 {{- if not (dig "exporters" "metrics" list (.Values.platformDestination | default dict)) }}
 {{- fail "platformMonitors.enabled requires platformDestination.exporters.metrics" }}
@@ -43,7 +51,7 @@ spec:
         operations: [CREATE, UPDATE]
         resources: [servicemonitors, podmonitors, probes, scrapeconfigs]
   validations:
-    - expression: {{ printf "!request.namespace.matches(\"%s\") || object.metadata.?labels[?\"%s\"].orValue(\"\") != \"%s\"" (include "opentelemetry-kube-stack.ottlString" $regex) $label.key $label.value | toJson }}
+    - expression: {{ printf "%s || object.metadata.?labels[?\"%s\"].orValue(\"\") != \"%s\"" (gt (len $platformOnly) 1 | ternary (printf "(%s)" (join " && " $platformOnly)) (first $platformOnly)) $label.key $label.value | toJson }}
       message: {{ printf "the label %s is reserved for platform namespaces" $monitors.label | quote }}
       reason: Forbidden
 ---

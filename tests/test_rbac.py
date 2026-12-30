@@ -129,3 +129,12 @@ def test_kubelet_certificates_can_be_verified(tmp_path):
     assert settings(collectors=stats) == [{"ca_file": cluster_ca, "insecure_skip_verify": True}] * 3
     tls = {"presets": {"kubeletTLS": {"insecureSkipVerify": False, "caFile": "/ca/kubelet.crt"}}}
     assert settings(collectors=stats, defaultCRConfig=tls) == [{"ca_file": "/ca/kubelet.crt", "insecure_skip_verify": False}] * 3
+
+
+def test_tenant_labels_need_the_namespaces(tmp_path):
+    labels = {"tenant": "a/tenant", "env": "a/env", "dc": "a/dc"}
+    accounts = permissions(helm_template(VALUES, values={"tenantNamespaceSelector": {"labels": labels}}, tmp_path=tmp_path))
+    before = permissions(helm_template(VALUES))
+    for name in ("t-daemon-collector", "t-logs-collector"):
+        added = {k: v for k, v in accounts[name].items() if before[name].get(k) != v}
+        assert added == {("", "namespaces"): READ}

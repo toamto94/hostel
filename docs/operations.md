@@ -322,7 +322,8 @@ platform metrics backend itself. Watch that backend from somewhere else.
 
 | Symptom | Likely cause |
 | --- | --- |
-| Data of one namespace is in the platform backend | The name does not match the whole `tenantNamespaceSelector` pattern, see [Report misspelled names](#report-misspelled-names). |
+| Data of one namespace is in the platform backend | The name does not match the whole `tenantNamespaceSelector` pattern, see [Report misspelled names](#report-misspelled-names). With `labels`: the namespace has no tenant label. |
+| `changing the labels … needs the permission to assign the tenant` | The user or tool may not set tenant labels, see [Tenant labels](permissions.md#tenant-labels). |
 | All data of one namespace is missing | No destination matches (step 3), or you query with the wrong tenant header. |
 | All data of one backend is missing | The backend is down or refuses the data (steps 3 and 4). |
 | All data of one node is missing | No collector runs there (step 2). |
@@ -387,6 +388,8 @@ on the node.
 | `receiver_refused_*` | The collector is short of memory. | See [Backend outages and overload](overload.md). |
 | `processor_filter_*` with `unattributed` in `filter` | Pushed data without a known pod was **dropped**. | See [Pushed data](#pushed-data-otlp). |
 | `processor_filter_*` with `filter/claimed-namespace-metrics` | Metrics whose `namespace` label names a tenant came from an own scrape job, a monitor or a pushing pod outside that tenant, and were **dropped**. | If a job may do that, see [Own scrape jobs](metrics.md#own-scrape-jobs). Otherwise rename the label in the app. |
+| `processor_filter_*` with `filter/tenant-incomplete-*` | A tenant namespace has no value for a variable in `tenantNamespaceSelector.labels`. Its data was **dropped**. | Add the missing label to the namespace. |
+| `processor_filter_*` with `filter/tenant-unknown-*` | The collector does not know a namespace, for example because it was deleted, or a sender without a known pod named a tenant namespace. The data was **dropped**. | Normal in small numbers. Otherwise check that the collector may read namespaces. |
 | `processor_filter_*` with `filter/old-events` | Normal after a restart: events that were already sent. | See [Kubernetes events](#kubernetes-events). |
 | `processor_filter_*` with exactly `filter/tenant-metrics`, `filter/tenant-logs`, `filter/platform-metrics` or `filter/platform-logs` | Normal in a collector that has only tenant or only platform destinations: it skips the other data. | Nothing. |
 

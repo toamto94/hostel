@@ -247,6 +247,7 @@ def test_host_network_pods_name_only_the_node_they_sent(verify):
 
 
 PLATFORM = "shared-tools"
+LABELED = "orders"  # a tenant because of its label
 POLICY_BINDING = "validatingadmissionpolicybinding/hostel-platform-monitors"
 
 
@@ -280,28 +281,31 @@ def test_platform_monitors_ignore_tenants(verify):
     binding = json.loads(kubectl("get", POLICY_BINDING, "-o", "json"))
     binding["metadata"] = {k: binding["metadata"][k] for k in ("name", "labels", "annotations")}
     platform_app, platform_monitor = monitored_app(PLATFORM)
-    tenant_app, tenant_monitor = monitored_app(HOSTILE)
+    tenants = {namespace: monitored_app(namespace) for namespace in (HOSTILE, LABELED)}
+    tenant_apps = [o for app, _ in tenants.values() for o in app]
     query = "count by (probe_ns) (last_over_time(hostel_probe_monitored[$window]))"
     claimed = "count by (probe_ns) (last_over_time(hostel_probe_claimed[$window]))"
 
-    def create_tenant_monitor():
+    def create_monitor(monitor):
         """Returns the error, or "" if the monitor was created."""
         try:
-            kubectl("create", "-f", "-", stdin=yaml.safe_dump(tenant_monitor))
+            kubectl("create", "-f", "-", stdin=yaml.safe_dump(monitor))
         except subprocess.CalledProcessError as error:
             return error.stderr
         return ""
 
     try:
-        kubectl("apply", "-f", "-", stdin=yaml.safe_dump_all(platform_app + tenant_app))
-        assert "reserved for platform namespaces" in create_tenant_monitor()
+        kubectl("apply", "-f", "-", stdin=yaml.safe_dump_all(platform_app + tenant_apps))
+        for _, monitor in tenants.values():
+            assert "reserved for platform namespaces" in create_monitor(monitor)
 
         # As if the monitor were older than the policy.
         kubectl("delete", POLICY_BINDING)
         deadline = time.monotonic() + 60
-        while error := create_tenant_monitor():
-            assert "reserved for platform namespaces" in error and time.monotonic() < deadline, error
-            time.sleep(1)
+        for _, monitor in tenants.values():
+            while error := create_monitor(monitor):
+                assert "reserved for platform namespaces" in error and time.monotonic() < deadline, error
+                time.sleep(1)
         kubectl("apply", "-f", "-", stdin=yaml.safe_dump(platform_monitor))
 
         deadline = time.monotonic() + 180
@@ -316,10 +320,11 @@ def test_platform_monitors_ignore_tenants(verify):
 
         # With the policy back, the tenant can still remove the label.
         kubectl("create", "-f", "-", stdin=yaml.safe_dump(binding))
-        kubectl("-n", HOSTILE, "label", "servicemonitor", "monitored", "hostel.io/scrape-")
+        for namespace in tenants:
+            kubectl("-n", namespace, "label", "servicemonitor", "monitored", "hostel.io/scrape-")
     finally:
         kubectl("apply", "-f", "-", stdin=yaml.safe_dump(binding))
-        for namespace in (PLATFORM, HOSTILE):
+        for namespace in (PLATFORM, *tenants):
             kubectl("-n", namespace, "delete", "servicemonitor,service,pod", "monitored", "--ignore-not-found", "--wait=false")
 
 
@@ -412,3 +417,53 @@ def test_every_node_is_collected_including_the_control_plane(verify):
                       if (absent := set(nodes) - verify.namespaces(backend, "prod", "platform", label, query))}:
         assert time.monotonic() < deadline, f"no data: {missing}"
         time.sleep(5)
+
+
+def test_only_permitted_users_assign_tenants():
+    """Both users may change namespaces, but only one may assign a tenant, and only acme."""
+    name, tenant_key, env_key = "label-guard", "hostel.test/tenant", "hostel.test/env"
+    objects = [
+        {"kind": "ClusterRole", "metadata": {"name": f"{name}-edit"}, "rules": [
+            {"apiGroups": [""], "resources": ["namespaces", "namespaces/status", "namespaces/finalize"], "verbs": ["*"]}]},
+        {"kind": "ClusterRole", "metadata": {"name": f"{name}-assign"}, "rules": [
+            {"apiGroups": ["hostel.io"], "resources": ["tenants"], "resourceNames": ["acme"], "verbs": ["assign"]}]},
+        *({"kind": "ClusterRoleBinding", "metadata": {"name": f"{name}-{role}"},
+           "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": f"{name}-{role}"},
+           "subjects": [{"apiGroup": "rbac.authorization.k8s.io", "kind": "User", "name": user} for user in users]}
+          for role, users in (("edit", ["editor", "onboarding"]), ("assign", ["onboarding"]))),
+    ]
+
+    def denied(user, *args, stdin=None):
+        """Whether the policy refused the request; any other error fails the test."""
+        try:
+            kubectl(f"--as={user}", *args, stdin=stdin)
+        except subprocess.CalledProcessError as error:
+            assert "needs the permission to assign the tenant" in error.stderr, error.stderr
+            return True
+        return False
+
+    def label(user, *labels):
+        return denied(user, "label", "namespace", name, "--overwrite", *labels)
+
+    try:
+        kubectl("apply", "-f", "-", stdin=yaml.safe_dump_all([{"apiVersion": "rbac.authorization.k8s.io/v1", **o} for o in objects]))
+        labeled = yaml.safe_dump({"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": name, "labels": {tenant_key: "acme"}}})
+        assert denied("editor", "create", "-f", "-", stdin=labeled)
+        assert not denied("editor", "create", "namespace", name)
+        assert not label("editor", "team=x")
+        assert label("editor", f"{tenant_key}=acme")
+        assert label("editor", f"{env_key}=dev")
+        status = json.dumps({"metadata": {"labels": {tenant_key: "acme"}}})
+        assert denied("editor", "patch", "namespace", name, "--subresource=status", "--type=merge", "-p", status)
+        assert label("onboarding", f"{tenant_key}=id001")
+        assert not label("onboarding", f"{tenant_key}=acme", f"{env_key}=dev")
+        assert label("onboarding", f"{tenant_key}=id001")  # may give up acme, but not join id001
+        assert not label("editor", "team=y")  # other labels stay free
+        assert label("editor", f"{tenant_key}-")
+        assert not label("onboarding", f"{tenant_key}-", f"{env_key}-")
+        # Whoever may do everything can still do so.
+        kubectl("label", "namespace", name, f"{tenant_key}=id001")
+    finally:
+        kubectl("delete", "namespace", name, "--ignore-not-found", "--wait=false")
+        for o in objects:
+            kubectl("delete", o["kind"], o["metadata"]["name"], "--ignore-not-found")

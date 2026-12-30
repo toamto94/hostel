@@ -15,6 +15,8 @@ Secrets. By default:
 "Its node" is what they read; Kubernetes cannot limit the permission to one node. The
 only write access is the leader election lease of `daemon` in the release namespace.
 
+With `tenantNamespaceSelector.labels`, both collectors may also read namespaces.
+
 The chart knows `k8s_attributes`, `resource_detection`, `k8s_objects`, `k8s_events`,
 `k8s_cluster`, `kubelet_stats`, `prometheus`, `k8s_observer` and
 `k8s_leader_elector`. If you add another component that uses the Kubernetes API, add
@@ -34,3 +36,31 @@ defaultCRConfig:
 
 With a wrong setting, kubelet and cAdvisor metrics are missing and the `daemon`
 collector logs `failed to verify certificate`.
+
+## Tenant labels
+
+With `tenantNamespaceSelector.labels`, the labels of a namespace decide who gets its data. The
+chart therefore installs a ValidatingAdmissionPolicy (Kubernetes 1.30 or later). Creating a
+namespace with one of these labels, and changing or removing one, needs the permission to
+assign the tenant: the verb `assign` on `tenants` in the API group `hostel.io`. This resource
+only exists in roles. To move a namespace, a user needs the permission for both tenants.
+
+Cluster admins have it already. Give it to whatever else creates tenant namespaces, for
+example the service account of your GitOps tool:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: assign-tenants}
+rules:
+  - apiGroups: [hostel.io]
+    resources: [tenants]
+    verbs: [assign]
+    # resourceNames: [acme]  # only this tenant
+```
+
+Bind it with a ClusterRoleBinding, because namespaces are cluster-wide. Namespaces that had
+the labels before the policy was installed are not checked.
+
+`tenantNamespaceSelector.protectLabels: false` turns the policy off. Do this only if no tenant
+can change namespaces, or if another policy protects the labels.

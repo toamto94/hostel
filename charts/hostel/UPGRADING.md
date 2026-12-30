@@ -5,7 +5,8 @@ upstream opentelemetry-kube-stack chart (see NOTICE).
 
 ## hostel 0.3.0 to the next version
 
-No values change. All collectors restart.
+No values change. All collectors restart. New: tenants can be recognized by
+[labels of the namespace](../../docs/routing.md#tenants-by-namespace-label).
 
 - Each collector now decides once which tenant data belongs to, in the pipelines
   `metrics/entry` and `logs/entry`. Dropped pushed data is therefore counted once, under

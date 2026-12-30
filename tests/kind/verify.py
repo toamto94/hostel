@@ -18,16 +18,17 @@ ENDPOINTS = {
     ("mimir", "dev"): "http://127.0.0.1:30201/prometheus",
     ("mimir", "prod"): "http://127.0.0.1:30202/prometheus",
 }
-ORGS = ["id001", "id002", "id003", "platform"]
+ORGS = ["id001", "id002", "id003", "acme", "platform"]
 # (env, org) -> namespaces with probe pods. Every other pair must be empty.
 EXPECTED = {
     ("dev", "id001"): {"id001-shop-dev"},
     ("dev", "id002"): {"id002-blog-dev"},
+    ("dev", "acme"): {"orders"},
     ("prod", "id001"): {"id001-shop-prod"},
     ("prod", "id002"): {"id002-blog-prod"},
     ("prod", "platform"): {"shared-tools"},
 }
-TENANT = re.compile(r"id[0-9]{3}-.+-(dev|prod|staging)")
+TENANT = re.compile(r"id[0-9]{3}-.+-(dev|prod|staging)|orders")
 STREAMS = '{service_name=~".+"}'
 
 

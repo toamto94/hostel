@@ -403,6 +403,10 @@ def daemon_config(**config):
     return {"collectors": {"daemon": {"config": config}}}
 
 
+def tenant_labels(labels, **selector):
+    return {"tenantNamespaceSelector": {"labels": labels, **selector}}
+
+
 def pipelines(**signals):
     return daemon_config(service={"pipelines": {name.replace("_", "/"): p for name, p in signals.items()}})
 
@@ -441,6 +445,11 @@ def pipelines(**signals):
         ({"tenantDestinations": [{"name": "a", "exporters": {"logs": [{**EXPORTER, "config": {"auth": {"authenticator": "x"}}}]}}]}, "config.auth is not supported"),
         ({"platformDestination": {"exporters": {"logs": [EXPORTER, EXPORTER]}}}, "duplicate exporter"),
         ({**MONITORS, "tenantNamespaceSelector": {"pattern": ""}, "platformDestination": {"exporters": {"metrics": [], "logs": []}}, "tenantDestinations": []}, "platformMonitors.enabled requires tenantNamespaceSelector.pattern"),
+        (tenant_labels({"tenant": "a/tenant"}), "tenantNamespaceSelector.labels.dc is missing"),
+        (tenant_labels({"env": "a/env"}, pattern=""), "labels.tenant is required without tenantNamespaceSelector.pattern"),
+        (tenant_labels({"namespace": "a/b"}), "'namespace' is not a possible variable name"),
+        (tenant_labels({"env": "a b"}), "'a b' is not a valid label key"),
+        ({**tenant_labels({"env": "a/env"}), "kubeVersionOverride": "1.29.0"}, "requires Kubernetes 1.30"),
         ({**MONITORS, "platformDestination": {"exporters": {"metrics": []}}}, "platformMonitors.enabled requires platformDestination.exporters.metrics"),
         ({**MONITORS, "collectors": {"daemon": {"presets": {"platformMetrics": {"enabled": False}}}}}, "exactly one collector"),
         ({**MONITORS, "collectors": {"daemon": {"targetAllocator": {"prometheusCR": {"serviceMonitorSelector": {}}}}}}, "cannot be combined with platformMonitors.enabled"),
@@ -521,3 +530,40 @@ def test_the_tenant_is_decided_once(rendered):
             for path in ("platform", "tenant"):
                 if f"{signal}/{path}" in pipelines:
                     assert pipelines[f"{signal}/{path}"]["receivers"] == [f"routing/{signal}"]
+
+
+ALL_LABELS = {"tenant": "a/tenant", "env": "a/env", "dc": "a/dc"}
+
+
+def test_label_guard(tmp_path):
+    result = helm_template(VALUES, values=tenant_labels(ALL_LABELS), tmp_path=tmp_path)
+    [policy] = documents(result, "ValidatingAdmissionPolicy")
+    [binding] = documents(result, "ValidatingAdmissionPolicyBinding")
+    assert binding["spec"] == {"policyName": policy["metadata"]["name"], "validationActions": ["Deny"]}
+    [rule] = policy["spec"]["matchConstraints"]["resourceRules"]
+    assert rule["resources"] == ["namespaces", "namespaces/status", "namespaces/finalize"]
+    [validation] = policy["spec"]["validations"]
+    assert '["a/dc","a/env","a/tenant"].all(' in validation["expression"]
+
+
+@pytest.mark.parametrize("version", ["1.29.0", "1.34.0"])
+def test_label_guard_can_be_off(tmp_path, version):
+    values = {**tenant_labels(ALL_LABELS, protectLabels=False), "kubeVersionOverride": version}
+    assert documents(helm_template(VALUES, values=values, tmp_path=tmp_path), "ValidatingAdmissionPolicy") == []
+
+
+def test_platform_monitors_exclude_labeled_tenants(tmp_path):
+    overlay = {**MONITORS, **tenant_labels(ALL_LABELS, pattern="")}
+    result = helm_template(VALUES, values=overlay, tmp_path=tmp_path)
+    custom_resources = collectors(result)["t-daemon"]["targetAllocator"]["prometheusCR"]
+    no_tenant = {"matchExpressions": [{"key": "a/tenant", "operator": "DoesNotExist"}]}
+    for kind in ("podMonitor", "probe", "scrapeConfig", "serviceMonitor"):
+        assert custom_resources[f"{kind}NamespaceSelector"] == no_tenant
+    [policy] = [p for p in documents(result, "ValidatingAdmissionPolicy") if p["metadata"]["name"].endswith("platform-monitors")]
+    expression = policy["spec"]["validations"][0]["expression"]
+    assert expression.startswith('!("a/tenant" in namespaceObject.metadata')
+
+
+def test_install_message_names_the_tenant_label(tmp_path):
+    notes = helm_notes(tmp_path, VALUES, values=tenant_labels(ALL_LABELS, pattern=""))
+    assert "Tenant namespaces (label a/tenant), first match wins:" in notes

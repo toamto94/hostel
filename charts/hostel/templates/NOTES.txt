@@ -8,9 +8,13 @@ hostel {{ .Chart.Version }} is installed in the namespace {{ $namespace }}.
 Where data goes
 {{- $platform := (.Values.platformDestination | default dict).exporters | default dict }}
 {{- $selector := .Values.tenantNamespaceSelector }}
-{{- if or $selector.pattern $platform.metrics $platform.logs .Values.tenantDestinations }}
-{{- if $selector.pattern }}
-  Tenant namespaces ({{ $selector.matchType }} {{ $selector.pattern }}), first match wins:
+{{- $tenantLabel := (include "opentelemetry-kube-stack.tenantLabels" .Values | fromYaml).tenant }}
+{{- $tenants := list }}
+{{- if $selector.pattern }}{{ $tenants = append $tenants (printf "%s %s" $selector.matchType $selector.pattern) }}{{ end }}
+{{- if $tenantLabel }}{{ $tenants = append $tenants (printf "label %s" $tenantLabel) }}{{ end }}
+{{- if or $tenants $platform.metrics $platform.logs .Values.tenantDestinations }}
+{{- if $tenants }}
+  Tenant namespaces ({{ join " or " $tenants }}), first match wins:
 {{- range $destination := .Values.tenantDestinations }}
     {{ $destination.name }}
 {{- if $destination.match }} if {{ range $i, $key := keys $destination.match | sortAlpha }}{{ if $i }}, {{ end }}{{ $key }}={{ get $destination.match $key | toString }}{{ end }}{{ end }}
