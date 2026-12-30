@@ -300,7 +300,7 @@ mimirtool rules load alerts.yaml --address=https://mimir-platform.example.com --
 | `HostelTenantNamespaceMisspelled` | A namespace looks like a tenant but does not match the pattern. Its data goes to the platform backends, unless a filter of yours drops it. Needs `nearMiss.pattern`, see [Report misspelled names](#report-misspelled-names). |
 | `HostelPushedDataWithoutPod` | Pushed data of an unknown sender is **dropped**. |
 | `HostelQueueFilling` | Nothing is lost yet, but the backend is slow or down, or limits one tenant (only one queue fills). |
-| `HostelCollectorShortOfMemory` | A collector refuses new data. |
+| `HostelCollectorShortOfMemory` | A collector does not accept some new data: it is short of memory, or senders give up before they get an answer. |
 | `HostelCollectorMetricsMissing` | The counters do not arrive, so the other alerts cannot fire. |
 
 The label `exporter` names the destination, the signal and, for tenant OTLP exporters,
@@ -385,7 +385,7 @@ on the node.
 | `exporter_send_failed_*` | The backend refused the data and it was **dropped**. | Read the error, step 4. |
 | `exporter_queue_size` | Data waits, the backend is slow or down. | Read the error, step 4. |
 | `exporter_enqueue_failed_*` | The queue is full and data was **dropped**. | Fix the backend, see [Backend outages and overload](overload.md). |
-| `receiver_refused_*` | The collector is short of memory. | See [Backend outages and overload](overload.md). |
+| `receiver_refused_*` | The collector is short of memory, or senders give up before they get an answer, for example because of a short timeout or because their pod is stopped. | Read the log, step 4: `Memory usage is above soft limit` or `context canceled`. |
 | `processor_filter_*` with `unattributed` in `filter` | Pushed data without a known pod was **dropped**. | See [Pushed data](#pushed-data-otlp). |
 | `processor_filter_*` with `filter/claimed-namespace-metrics` | Metrics whose `namespace` label names a tenant came from an own scrape job, a monitor or a pushing pod outside that tenant, and were **dropped**. | If a job may do that, see [Own scrape jobs](metrics.md#own-scrape-jobs). Otherwise rename the label in the app. |
 | `processor_filter_*` with `filter/tenant-incomplete-*` | A tenant namespace has no value for a variable in `tenantNamespaceSelector.labels`. Its data was **dropped**. | Add the missing label to the namespace. |
@@ -410,6 +410,7 @@ kubectl -n hostel logs $C --since=10m |
 | `Dropping data` with status code 404 | The path is wrong. | The endpoint of Mimir and Loki ends in `/otlp`, without `/v1/logs` or `/v1/metrics`. |
 | `UNKNOWN_TOPIC_ID` | The Kafka topic was deleted and created again. The data waits. | Restart the collector's pods. Container logs that wait on disk are then sent; what waits in the `daemon` collector is lost. |
 | `Partial success response` | The backend refused some of the data and says why. | Often a limit of the tenant or a sample that is too old. |
+| `Exporting failed. Rejecting data` with `context canceled` | A sender gave up before it got an answer. | Nothing if its pod was stopped. Otherwise raise the timeout of the sender, and check whether the collector or its node is short of CPU. |
 | `Memory usage is above soft limit` | New data is refused until memory is free again. | See [Backend outages and overload](overload.md). |
 
 If the collector neither counts nor logs anything for the pod, continue with the
