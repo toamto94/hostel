@@ -1,4 +1,22 @@
 connectors:
+  routing/logs:
+    default_pipelines:
+    - logs/tenant
+    error_mode: propagate
+    table:
+    - condition: log.attributes["hostel.namespace"] == nil
+      context: log
+      pipelines:
+      - logs/platform
+  routing/metrics:
+    default_pipelines:
+    - metrics/tenant
+    error_mode: propagate
+    table:
+    - condition: datapoint.attributes["hostel.namespace"] == nil
+      context: datapoint
+      pipelines:
+      - metrics/platform
   routing/tenant-dev-dc1-logs:
     table:
     - condition: IsMatch(otelcol.client.metadata["tenant_queue"][0], "[0-3]")
@@ -117,41 +135,16 @@ extensions:
     lease_name: k8s.objects.receiver.opentelemetry.io
     lease_namespace: obs
 processors:
+  filter/claimed-namespace-metrics:
+    error_mode: propagate
+    metric_conditions:
+    - conditions:
+      - datapoint.attributes["hostel.namespace"] == nil and IsMatch(datapoint.attributes["namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")
   filter/old-events:
     error_mode: ignore
     log_conditions:
     - conditions:
       - scope.name == "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/k8sobjectsreceiver" and log.attributes["k8s.resource.name"] == "events" and IsMap(log.body) and log.body["type"] == "ADDED" and not (log.body["object"]["metadata"]["creationTimestamp"] != nil and log.body["object"]["metadata"]["creationTimestamp"] >= FormatTime(Now() - Duration("30s"), "%Y-%m-%dT%H:%M:%SZ")) and not (log.body["object"]["deprecatedLastTimestamp"] != nil and log.body["object"]["deprecatedLastTimestamp"] >= FormatTime(Now() - Duration("30s"), "%Y-%m-%dT%H:%M:%SZ")) and not (log.body["object"]["series"]["lastObservedTime"] != nil and log.body["object"]["series"]["lastObservedTime"] >= FormatTime(Now() - Duration("30s"), "%Y-%m-%dT%H:%M:%SZ"))
-  filter/platform-logs:
-    error_mode: ignore
-    log_conditions:
-    - conditions:
-      - IsMatch(resource.attributes["k8s.namespace.name"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")
-  filter/platform-metrics:
-    error_mode: ignore
-    metric_conditions:
-    - conditions:
-      - IsMatch(resource.attributes["k8s.namespace.name"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$") or IsMatch(datapoint.attributes["namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")
-  filter/platform-unattributed-logs:
-    error_mode: propagate
-    log_conditions:
-    - conditions:
-      - resource.attributes["k8s.namespace.name"] == nil and otelcol.client.addr != nil and otelcol.client.addr != ""
-  filter/platform-unattributed-metrics:
-    error_mode: propagate
-    metric_conditions:
-    - conditions:
-      - resource.attributes["k8s.namespace.name"] == nil and otelcol.client.addr != nil and otelcol.client.addr != ""
-  filter/tenant-logs:
-    error_mode: ignore
-    log_conditions:
-    - conditions:
-      - log.attributes["hostel.namespace"] == nil
-  filter/tenant-metrics:
-    error_mode: ignore
-    metric_conditions:
-    - conditions:
-      - datapoint.attributes["hostel.namespace"] == nil
   filter/tenant-unattributed-logs:
     error_mode: propagate
     log_conditions:
@@ -355,26 +348,29 @@ processors:
       statements:
       - delete_matching_keys(datapoint.attributes, "^hostel\\.")
   transform/tenant-logs:
-    error_mode: ignore
+    error_mode: propagate
     log_statements:
     - context: log
       statements:
       - delete_matching_keys(log.attributes, "^hostel\\.")
       - set(log.attributes["hostel.namespace"], resource.attributes["k8s.namespace.name"]) where IsMatch(resource.attributes["k8s.namespace.name"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")
-      - set(log.attributes["hostel.tenant"], ExtractPatterns(log.attributes["hostel.namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["tenant"]) where log.attributes["hostel.namespace"] != nil
       - set(log.attributes["hostel.dc"], ExtractPatterns(log.attributes["hostel.namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["dc"]) where log.attributes["hostel.namespace"] != nil
       - set(log.attributes["hostel.env"], ExtractPatterns(log.attributes["hostel.namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["env"]) where log.attributes["hostel.namespace"] != nil
+      - set(log.attributes["hostel.tenant"], ExtractPatterns(log.attributes["hostel.namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["tenant"]) where log.attributes["hostel.namespace"] != nil
   transform/tenant-metrics:
-    error_mode: ignore
+    error_mode: propagate
     metric_statements:
     - context: datapoint
       statements:
       - delete_matching_keys(datapoint.attributes, "^hostel\\.")
-      - set(datapoint.attributes["hostel.namespace"], datapoint.attributes["namespace"]) where IsMatch(datapoint.attributes["namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$") and not (otelcol.client.addr != nil and otelcol.client.addr != "")
+      - set(datapoint.attributes["hostel.namespace"], datapoint.attributes["namespace"]) where IsMatch(datapoint.attributes["namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$") and resource.attributes["hostel.untrusted"] == nil and not (otelcol.client.addr != nil and otelcol.client.addr != "")
       - set(datapoint.attributes["hostel.namespace"], resource.attributes["k8s.namespace.name"]) where IsMatch(resource.attributes["k8s.namespace.name"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")
-      - set(datapoint.attributes["hostel.tenant"], ExtractPatterns(datapoint.attributes["hostel.namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["tenant"]) where datapoint.attributes["hostel.namespace"] != nil
       - set(datapoint.attributes["hostel.dc"], ExtractPatterns(datapoint.attributes["hostel.namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["dc"]) where datapoint.attributes["hostel.namespace"] != nil
       - set(datapoint.attributes["hostel.env"], ExtractPatterns(datapoint.attributes["hostel.namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["env"]) where datapoint.attributes["hostel.namespace"] != nil
+      - set(datapoint.attributes["hostel.tenant"], ExtractPatterns(datapoint.attributes["hostel.namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["tenant"]) where datapoint.attributes["hostel.namespace"] != nil
+    - context: resource
+      statements:
+      - delete_matching_keys(resource.attributes, "^hostel\\.")
 receivers:
   k8s_objects:
     k8s_leader_elector: k8s_leader_elector/k8s_objects
@@ -607,29 +603,9 @@ service:
   - headers_setter/tenant
   - file_storage/queue
   pipelines:
-    logs/platform:
+    logs/entry:
       exporters:
-      - otlp_http/platform-logs-central
-      processors:
-      - memory_limiter
-      - transform/pushed-claims-logs
-      - k8s_attributes/connection
-      - transform/pushed-namespace-logs
-      - filter/platform-unattributed-logs
-      - filter/old-events
-      - k8s_attributes
-      - filter/platform-logs
-      - resource_detection/env
-      - transform/objects-node
-      - transform/pushed-node-logs
-      - resource/hostname
-      - queue_batch
-      receivers:
-      - otlp
-      - k8s_objects
-    logs/tenant:
-      exporters:
-      - routing/tenant-logs
+      - routing/logs
       processors:
       - memory_limiter
       - transform/pushed-claims-logs
@@ -639,15 +615,31 @@ service:
       - filter/old-events
       - k8s_attributes
       - transform/tenant-logs
-      - filter/tenant-logs
+      receivers:
+      - otlp
+      - k8s_objects
+    logs/platform:
+      exporters:
+      - otlp_http/platform-logs-central
+      processors:
       - resource_detection/env
       - transform/objects-node
       - transform/pushed-node-logs
       - resource/hostname
       - queue_batch
       receivers:
-      - otlp
-      - k8s_objects
+      - routing/logs
+    logs/tenant:
+      exporters:
+      - routing/tenant-logs
+      processors:
+      - resource_detection/env
+      - transform/objects-node
+      - transform/pushed-node-logs
+      - resource/hostname
+      - queue_batch
+      receivers:
+      - routing/logs
     logs/tenant-dev-dc1:
       exporters:
       - routing/tenant-dev-dc1-logs
@@ -669,32 +661,9 @@ service:
       - transform/tenant-cleanup-logs
       receivers:
       - routing/tenant-logs
-    metrics/platform:
+    metrics/entry:
       exporters:
-      - otlp_http/platform-metrics-central
-      processors:
-      - memory_limiter
-      - transform/pushed-claims-metrics
-      - k8s_attributes/connection
-      - transform/pushed-namespace-metrics
-      - filter/platform-unattributed-metrics
-      - k8s_attributes
-      - filter/platform-metrics
-      - resource_detection/env
-      - transform/pushed-node-metrics
-      - resource/hostname
-      - queue_batch
-      receivers:
-      - otlp
-      - prometheus/node_exporter
-      - prometheus/cadvisor
-      - prometheus/pod_annotations
-      - prometheus/kubelet
-      - prometheus/kube_state_metrics
-      - prometheus/collectors
-    metrics/tenant:
-      exporters:
-      - routing/tenant-metrics
+      - routing/metrics
       processors:
       - memory_limiter
       - transform/pushed-claims-metrics
@@ -703,11 +672,7 @@ service:
       - filter/tenant-unattributed-metrics
       - k8s_attributes
       - transform/tenant-metrics
-      - filter/tenant-metrics
-      - resource_detection/env
-      - transform/pushed-node-metrics
-      - resource/hostname
-      - queue_batch
+      - filter/claimed-namespace-metrics
       receivers:
       - otlp
       - prometheus/node_exporter
@@ -716,6 +681,26 @@ service:
       - prometheus/kubelet
       - prometheus/kube_state_metrics
       - prometheus/collectors
+    metrics/platform:
+      exporters:
+      - otlp_http/platform-metrics-central
+      processors:
+      - resource_detection/env
+      - transform/pushed-node-metrics
+      - resource/hostname
+      - queue_batch
+      receivers:
+      - routing/metrics
+    metrics/tenant:
+      exporters:
+      - routing/tenant-metrics
+      processors:
+      - resource_detection/env
+      - transform/pushed-node-metrics
+      - resource/hostname
+      - queue_batch
+      receivers:
+      - routing/metrics
     metrics/tenant-dev-dc1:
       exporters:
       - routing/tenant-dev-dc1-metrics

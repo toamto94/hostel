@@ -496,3 +496,28 @@ def test_other_collectors_stay_off_control_plane_nodes(tmp_path):
         "receivers": {"otlp": {"protocols": {"grpc": {}}}}, "exporters": {"debug": {}},
         "service": {"pipelines": {"logs": {"receivers": ["otlp"], "exporters": ["debug"]}}}}}}}, tmp_path=tmp_path))
     assert "tolerations" not in specs["t-extra"]
+
+
+@pytest.mark.parametrize("path, removed", [("platform", "tenantDestinations"), ("tenant", "platformDestination")])
+def test_a_single_path_needs_no_routing(path, removed, tmp_path):
+    """Without the other destinations, one pipeline decides and drops the other data."""
+    values = yaml.safe_load(VALUES.read_text())
+    del values[removed]
+    for spec in collectors(helm_template(values=values, tmp_path=tmp_path)).values():
+        config = spec["config"]
+        pipelines = config["service"]["pipelines"]
+        assert "logs/entry" not in pipelines and "routing/logs" not in config.get("connectors", {})
+        processors = pipelines[f"logs/{path}"]["processors"]
+        assert processors.index("transform/tenant-logs") < processors.index(f"filter/{path}-logs") < processors.index("queue_batch")
+
+
+def test_the_tenant_is_decided_once(rendered):
+    """Two decisions could disagree, and then tenant data could reach the platform."""
+    for spec in rendered.values():
+        pipelines = spec["config"]["service"]["pipelines"]
+        for signal in ("metrics", "logs"):
+            deciding = [n for n, p in pipelines.items() if f"transform/tenant-{signal}" in p["processors"]]
+            assert deciding == ([f"{signal}/entry"] if f"{signal}/platform" in pipelines else [])
+            for path in ("platform", "tenant"):
+                if f"{signal}/{path}" in pipelines:
+                    assert pipelines[f"{signal}/{path}"]["receivers"] == [f"routing/{signal}"]

@@ -3,6 +3,17 @@
 This file was modified for hostel. The sections with versions below come from the
 upstream opentelemetry-kube-stack chart (see NOTICE).
 
+## hostel 0.3.0 to the next version
+
+No values change. All collectors restart.
+
+- Each collector now decides once which tenant data belongs to, in the pipelines
+  `metrics/entry` and `logs/entry`. Dropped pushed data is therefore counted once, under
+  `filter/tenant-unattributed-<signal>`. Adjust dashboards and alerts that use
+  `filter/platform-unattributed-<signal>`.
+- If you add a receiver to `metrics/platform` or `metrics/tenant` directly, add it to the
+  `metrics` pipeline instead. The same applies to logs.
+
 ## hostel 0.2.0 to 0.3.0
 
 Values with `platformExporters` or `nearMiss.action: drop` stop the upgrade with an error
