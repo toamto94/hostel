@@ -95,7 +95,7 @@ defaultCRConfig:
 ### 2. Install the chart
 
 ```console
-VERSION=0.3.0
+VERSION=0.4.0
 helm upgrade --install hostel oci://ghcr.io/toamto94/charts/hostel --version $VERSION \
   --namespace hostel --create-namespace -f values.yaml --wait
 ```

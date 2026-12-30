@@ -34,7 +34,7 @@ sources:
 - https://github.com/toamto94/hostel
 - https://github.com/open-telemetry/opentelemetry-helm-charts/tree/main/charts/opentelemetry-kube-stack
 type: application
-version: 0.3.0
+version: 0.4.0
 # Fork tracking: the pristine upstream chart lives on the `upstream` git branch.
 # Update with hack/sync-upstream.sh, never by editing these by hand.
 annotations:

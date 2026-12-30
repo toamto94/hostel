@@ -3,24 +3,29 @@
 This file was modified for hostel. The sections with versions below come from the
 upstream opentelemetry-kube-stack chart (see NOTICE).
 
-## hostel 0.3.0 to the next version
+## hostel 0.3.0 to 0.4.0
 
-No values are renamed. All collectors restart. New: tenants can be recognized by
-[labels of the namespace](../../docs/routing.md#tenants-by-namespace-label).
+**Host-network pods and senders outside the cluster that push data (OTLP) are no longer
+accepted until they have a login.** Everything else works with the values of 0.3.0. All
+collectors restart. Container logs that wait on disk are still sent afterwards.
 
-- **Pushed data (OTLP) of senders without a known pod is now dropped**, also if it names a
-  namespace that is not a tenant. Until now a new tenant pod could do that and write into the
-  platform backends. This affects host-network pods and senders outside the cluster. To keep
-  their data, give them a password before the upgrade, see
-  [Trusted senders](https://github.com/toamto94/hostel/blob/main/docs/routing.md#trusted-senders).
-  To find them, look for pushed data in the platform backends that has a `k8s.pod.ip`, but no
-  `k8s.pod.name`.
+- **Pushed data of senders without a known pod is now dropped**, also if it names a namespace
+  that is not a tenant. Until now a new tenant pod could do that and write into the platform
+  backends.
+  - To find affected senders, look for pushed data in the platform backends that has a
+    `k8s.pod.ip`, but no `k8s.pod.name`.
+  - To keep their data, give them a password, see
+    [Trusted senders](https://github.com/toamto94/hostel/blob/main/docs/routing.md#trusted-senders).
+    0.3.0 does not know `trustedSenders`, so set it in the same upgrade and switch the senders
+    to the new port right after it.
 - Each collector now decides once which tenant data belongs to, in the pipelines
   `metrics/entry` and `logs/entry`. Dropped pushed data is therefore counted once, under
   `filter/tenant-unattributed-<signal>`. Adjust dashboards and alerts that use
   `filter/platform-unattributed-<signal>`.
 - If you add a receiver to `metrics/platform` or `metrics/tenant` directly, add it to the
   `metrics` pipeline instead. The same applies to logs.
+- New: tenants can be recognized by
+  [labels of the namespace](https://github.com/toamto94/hostel/blob/main/docs/routing.md#tenants-by-namespace-label).
 
 ## hostel 0.2.0 to 0.3.0
 
