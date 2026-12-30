@@ -222,12 +222,16 @@ def test_pods_cannot_pose_as_another_tenant(verify):
 def test_new_pods_cannot_forge_platform_data(verify):
     """New tenant pods push before the collector knows them and claim a platform namespace."""
     node = pods("-n", VICTIM, "-l", "app=probe")[0]["spec"]["nodeName"]
-    script = forged_script({"new-pod": {"k8s.namespace.name": "kube-system"}}, HOSTILE).replace("sleep 5", "sleep 0.1")
+    # They stop before they are deleted: the collector counts a push as refused if its sender
+    # disappears, and HostelCollectorShortOfMemory looks at that counter.
+    script = forged_script({"new-pod": {"k8s.namespace.name": "kube-system"}}, HOSTILE)
+    script = script.replace("while true", "for i in $(seq 50)").replace("sleep 5", "sleep 0.1") + "touch /tmp/done\nexec sleep 3600\n"
     names = [f"new-{i}" for i in range(20)]
     manifests = [
         {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "namespace": HOSTILE},
          "spec": {"nodeName": node, "terminationGracePeriodSeconds": 1, "containers": [
-             {"name": "otlp", "image": "curlimages/curl:8.24.0", "command": ["sh", "-c", script]}]}}
+             {"name": "otlp", "image": "curlimages/curl:8.24.0", "command": ["sh", "-c", script],
+              "readinessProbe": {"exec": {"command": ["cat", "/tmp/done"]}, "periodSeconds": 2}}]}}
         for name in names
     ]
     query = 'count by (probe_ns) (last_over_time(hostel_probe_forged{case="new-pod"}[$window]))'

@@ -19,3 +19,7 @@
 - Validated: render tests, and routing tests with the real Collector 0.167.0 and the example of
   docs/routing.md. New cluster test: 20 new tenant pods push at once and claim `kube-system`.
   The cluster tests run on the pull request.
+- Found on the way: a push counts in `otelcol_receiver_refused_*` if its sender disappears before
+  the answer (reproduced with the real Collector). So `HostelCollectorShortOfMemory` can also
+  see pods that are killed while they push. The new cluster test avoids it; the alert is
+  unchanged.
