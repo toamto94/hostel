@@ -4,15 +4,18 @@
   tenant pod is unknown for a moment, too. In a cluster test on `main` at 51b097f, 20 new pods
   that claimed `kube-system` got 19 of 200 log lines and a metric into the platform backend.
 - Tom decided (2026-12-30) to drop such data by default. This replaces the rule of 2026-12-28.
-- `platformDestination.trustedSenders` (networks, empty by default) accepts it again. Without
-  it, the steps that handled the claims are not rendered, so the default configuration has
-  four processors fewer.
+- `platformDestination.trustedSenders` (user names, empty by default) accepts it again from
+  senders that a receiver has authenticated with the `basicauth` extension. Without it, the steps
+  that handled the claims are not rendered, so the default configuration has four processors
+  fewer.
 - Rejected:
-  - an on/off switch, because it would bring the gap back for new pods. An address tells
-    host-network pods and outside senders from new pods;
+  - an on/off switch, because it would bring the gap back for new pods;
+  - a list of trusted networks, which was the first version. In kind, a host-network pod
+    reaches the collector with the address of the gateway of the pod network (10.244.0.1), both
+    through the service and directly. The network to trust would be that of new tenant pods;
+  - `bearertokenauth`: it does not tell the processors that a sender is authenticated (tried
+    with 0.167.0), so they cannot tell the receivers apart;
   - waiting until the pod is known: `k8s_attributes` only waits at the start of the collector.
-- Not covered: a tenant pod with host network can forge platform data if the network of the
-  nodes is listed. Documented, with Pod Security Admission as the remedy.
-- Validated: render tests, and routing tests with the real Collector 0.167.0, with and
-  without trusted networks. New cluster test (runs on the pull request): 20 new tenant pods
-  push at once and claim `kube-system`.
+- Validated: render tests, and routing tests with the real Collector 0.167.0 and the example of
+  docs/routing.md. New cluster test: 20 new tenant pods push at once and claim `kube-system`.
+  The cluster tests run on the pull request.

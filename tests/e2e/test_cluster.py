@@ -137,9 +137,13 @@ def test_data_names_its_own_pod(verify, new_tenant):
 HOSTILE, VICTIM = "id002-blog-dev", "id001-shop-dev"
 
 
-def forged_script(claims, namespace):
-    """Shell script that keeps pushing one log record and one gauge per set of claimed attributes."""
-    url = "http://hostel-daemon-collector.hostel.svc.cluster.local:4318/v1"
+def forged_script(claims, namespace, trusted=False):
+    """Shell script that keeps pushing one log record and one gauge per set of claimed attributes.
+
+    With `trusted`, it uses the receiver and the password from hostel-values.yaml.
+    """
+    credentials, port = ("-u edge:kind-test ", 4319) if trusted else ("", 4318)
+    url = f"http://hostel-daemon-collector.hostel.svc.cluster.local:{port}/v1"
     lines = []
     for case, claimed in claims.items():
         resource = {"attributes": [{"key": k, "value": {"stringValue": v}} for k, v in claimed.items()]}
@@ -150,7 +154,7 @@ def forged_script(claims, namespace):
             {"timeUnixNano": "NOW", "asDouble": 1, "attributes": labels}]}}]}]}]}
         for signal, body in (("logs", logs), ("metrics", metrics)):
             lines.append(f"echo '{json.dumps(body)}' | sed \"s/NOW/$(date +%s)000000000/\" | "
-                         f"curl -sS -o /dev/null -w '{case} {signal} %{{http_code}}\\n' --max-time 5 -H 'Content-Type: application/json' -d @- {url}/{signal}")
+                         f"curl {credentials}-sS -o /dev/null -w '{case} {signal} %{{http_code}}\\n' --max-time 5 -H 'Content-Type: application/json' -d @- {url}/{signal}")
     return "while true; do\n" + "\n".join(lines) + "\nsleep 5\ndone\n"
 
 
@@ -256,7 +260,7 @@ def test_host_network_pods_name_only_the_node_they_sent(verify):
     pod = {
         "apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "namespace": namespace},
         "spec": {"nodeName": node, "terminationGracePeriodSeconds": 1, "hostNetwork": True, "dnsPolicy": "ClusterFirstWithHostNet", "containers": [
-            {"name": "otlp", "image": "curlimages/curl:8.24.0", "command": ["sh", "-c", forged_script(claims, namespace)]}]},
+            {"name": "otlp", "image": "curlimages/curl:8.24.0", "command": ["sh", "-c", forged_script(claims, namespace, trusted=True)]}]},
     }
 
     def nodes(case):
