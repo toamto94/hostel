@@ -12,6 +12,7 @@ tenantHeaders:
   X-Scope-OrgID: "{tenant}"
 # Platform data shares the prod backends under its own `platform` org.
 platformDestination:
+  trustedSenders: [edge]
   exporters:
     metrics:
       - name: mimir
@@ -34,6 +35,24 @@ tenantDestinations:
     exporters:
       metrics: [{name: mimir, type: otlp_http, endpoint: "http://mimir-prod.backends.svc.cluster.local:8080/otlp"}]
       logs: [{name: loki, type: otlp_http, endpoint: "http://loki-prod.backends.svc.cluster.local:3100/otlp"}]
+# Host-network pods can push here, see docs/routing.md. A real password belongs into a Secret.
+collectors:
+  daemon:
+    config:
+      extensions:
+        basic_auth/push:
+          htpasswd: {inline: "edge:kind-test"}
+      receivers:
+        otlp/trusted:
+          protocols:
+            http:
+              endpoint: 0.0.0.0:4319
+              auth: {authenticator: basic_auth/push}
+      service:
+        extensions: [basic_auth/push]
+        pipelines:
+          metrics: {receivers: [otlp, otlp/trusted]}
+          logs: {receivers: [otlp, otlp/trusted]}
 # Teams running platform apps add ServiceMonitors with the label hostel.io/scrape=platform.
 platformMonitors:
   enabled: true

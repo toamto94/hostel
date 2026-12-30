@@ -41,8 +41,11 @@ tenantNamespaceSelector:
 # `presets.platformMetrics` / `presets.platformLogs`. Each entry of `exporters` becomes
 # exporter `<type>/platform-<signal>-<name>`. An empty list disables the signal's platform
 # pipeline; a non-empty list requires `tenantNamespaceSelector.pattern`. `processors`: see
-# `tenantDestinations`.
+# `tenantDestinations`. `trustedSenders`: users (`basic_auth` extension) who may push data (OTLP)
+# without being a known pod, e.g. host-network pods, see docs/routing.md. They name their
+# namespace themselves, but never one of a tenant.
 platformDestination:
+  trustedSenders: []
   processors:
     metrics: []
     logs: []

@@ -35,20 +35,61 @@ For your own jobs that report on other namespaces, see
 - Pod and namespace attributes set by the sender are replaced, and a `namespace` label on
   pushed metrics does not select a tenant.
 - A gateway that forwards data of other pods is seen as the sender of all of it.
-- **Data without a known pod is dropped**, because it may belong to a tenant. This affects
-  the first pushes of a new pod, and pushes from host-network pods or from outside the
-  cluster, unless they set `k8s.namespace.name` to a namespace that is not a tenant
-  namespace.
-- **A tenant can push forged data to the platform backend this way.** In the first moments
-  of a new pod, the collector does not know it yet. If the pod then claims a platform
-  namespace such as `kube-system`, its data arrives in the platform backend as if it came
-  from there. So don't trust the namespace of pushed data in the platform backend, for
-  example in alerts. Claiming the namespace of another tenant does not work.
+- **Data without a known pod is dropped**, whatever namespace it claims, because it may
+  belong to a tenant. This affects the first pushes of a new pod, and pushes from
+  host-network pods or from outside the cluster. To accept the latter two, see
+  [Trusted senders](#trusted-senders).
 - The collector counts dropped data in `otelcol_processor_filter_logs_filtered` and
   `otelcol_processor_filter_datapoints_filtered`, with a `filter` label containing
   `unattributed`.
-- Accepted data of senders without a known pod gets no node name, because the collector
-  cannot know their node. They can set `k8s.node.name` and `host.name` themselves.
+
+### Trusted senders
+
+The collector cannot tell which pod a host-network pod is, because it does not have an address
+of its own. The same goes for a machine outside the cluster. First check whether they need to
+push at all: container logs and metrics of pods with the annotation `prometheus.io/scrape` are
+collected without it.
+
+To accept their pushes, give them a user name and a password, and a receiver that checks both:
+
+```yaml
+platformDestination:
+  trustedSenders: [edge]  # user names
+collectors:
+  daemon:
+    volumes:
+      - name: push-users
+        secret: {secretName: push-users}  # its key `htpasswd` has one `user:password` per line
+    volumeMounts:
+      - {name: push-users, mountPath: /etc/push-users, readOnly: true}
+    config:
+      extensions:
+        basic_auth/push:
+          htpasswd: {file: /etc/push-users/htpasswd}
+      receivers:
+        otlp/trusted:
+          protocols:
+            http:
+              endpoint: 0.0.0.0:4319
+              auth: {authenticator: basic_auth/push}
+      service:
+        extensions: [basic_auth/push]
+        pipelines:
+          metrics: {receivers: [otlp, otlp/trusted]}
+          logs: {receivers: [otlp, otlp/trusted]}
+```
+
+- The senders push to port 4319 with the header `Authorization: Basic <base64 of user:password>`.
+  OpenTelemetry SDKs read it from `OTEL_EXPORTER_OTLP_HEADERS`. Without TLS, the password is
+  readable on the network; add `tls` to the receiver for senders outside the cluster.
+- They must set `k8s.namespace.name` to the namespace that the data belongs to. Data that
+  names a tenant namespace, or none, is dropped. All other data goes to
+  `platformDestination`, so only give the password to senders of the platform.
+- Their data gets no node name, because the collector cannot know their node. They can set
+  `k8s.node.name` and `host.name` themselves.
+- A known pod still belongs to its own namespace, also with a password.
+- A list of trusted addresses would not be safe: with many network plugins, host-network pods
+  appear with an address of the pod network, like a new tenant pod.
 
 ## How the backend sees the tenant
 

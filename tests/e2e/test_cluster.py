@@ -137,9 +137,13 @@ def test_data_names_its_own_pod(verify, new_tenant):
 HOSTILE, VICTIM = "id002-blog-dev", "id001-shop-dev"
 
 
-def forged_script(claims, namespace):
-    """Shell script that keeps pushing one log record and one gauge per set of claimed attributes."""
-    url = "http://hostel-daemon-collector.hostel.svc.cluster.local:4318/v1"
+def forged_script(claims, namespace, trusted=False):
+    """Shell script that keeps pushing one log record and one gauge per set of claimed attributes.
+
+    With `trusted`, it uses the receiver and the password from hostel-values.yaml.
+    """
+    credentials, port = ("-u edge:kind-test ", 4319) if trusted else ("", 4318)
+    url = f"http://hostel-daemon-collector.hostel.svc.cluster.local:{port}/v1"
     lines = []
     for case, claimed in claims.items():
         resource = {"attributes": [{"key": k, "value": {"stringValue": v}} for k, v in claimed.items()]}
@@ -150,7 +154,7 @@ def forged_script(claims, namespace):
             {"timeUnixNano": "NOW", "asDouble": 1, "attributes": labels}]}}]}]}]}
         for signal, body in (("logs", logs), ("metrics", metrics)):
             lines.append(f"echo '{json.dumps(body)}' | sed \"s/NOW/$(date +%s)000000000/\" | "
-                         f"curl -sS -o /dev/null -w '{case} {signal} %{{http_code}}\\n' --max-time 5 -H 'Content-Type: application/json' -d @- {url}/{signal}")
+                         f"curl {credentials}-sS -o /dev/null -w '{case} {signal} %{{http_code}}\\n' --max-time 5 -H 'Content-Type: application/json' -d @- {url}/{signal}")
     return "while true; do\n" + "\n".join(lines) + "\nsleep 5\ndone\n"
 
 
@@ -215,6 +219,41 @@ def test_pods_cannot_pose_as_another_tenant(verify):
             kubectl("-n", namespace, "delete", "pod", pod_name, "--ignore-not-found", "--wait=false")
 
 
+def test_new_pods_cannot_forge_platform_data(verify):
+    """New tenant pods push before the collector knows them and claim a platform namespace."""
+    node = pods("-n", VICTIM, "-l", "app=probe")[0]["spec"]["nodeName"]
+    # The collector counts a push as refused if its sender gives up, and the test of
+    # HostelCollectorShortOfMemory looks at that counter. So they stop before they are deleted,
+    # and wait long enough for the answer if the machine is busy.
+    script = forged_script({"new-pod": {"k8s.namespace.name": "kube-system"}}, HOSTILE)
+    script = script.replace("while true", "for i in $(seq 10)").replace("sleep 5", "sleep 0.1").replace("--max-time 5", "--max-time 60") + "touch /tmp/done\nexec sleep 3600\n"
+    names = [f"new-{i}" for i in range(20)]
+    manifests = [
+        {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "namespace": HOSTILE},
+         "spec": {"nodeName": node, "terminationGracePeriodSeconds": 1, "containers": [
+             {"name": "otlp", "image": "curlimages/curl:8.24.0", "command": ["sh", "-c", script],
+              "readinessProbe": {"exec": {"command": ["cat", "/tmp/done"]}, "periodSeconds": 2}}]}}
+        for name in names
+    ]
+    query = 'count by (probe_ns) (last_over_time(hostel_probe_forged{case="new-pod"}[$window]))'
+
+    def found(env, org):
+        return verify.namespaces("loki", env, org, "probe_ns", verify.probe_logs("forged-new-pod")) | verify.namespaces("mimir", env, org, "probe_ns", query)
+
+    try:
+        kubectl("apply", "-f", "-", stdin=yaml.safe_dump_all(manifests))
+        kubectl("-n", HOSTILE, "wait", "--for=condition=Ready", *(f"pod/{name}" for name in names), "--timeout=300s")
+        deadline = time.monotonic() + 180
+        while found("dev", "id002") != {HOSTILE}:
+            assert time.monotonic() < deadline, "no data from the new pods"
+            time.sleep(5)
+        kubectl("-n", HOSTILE, "delete", "pod", *names, "--wait=false")
+        time.sleep(15)  # forged data could arrive later than the pods' own data
+        assert found("prod", "platform") == set()
+    finally:
+        kubectl("-n", HOSTILE, "delete", "pod", *names, "--ignore-not-found", "--wait=false")
+
+
 def test_host_network_pods_name_only_the_node_they_sent(verify):
     """The collector does not know the sender, so it must not add its own node."""
     name, namespace = "host-sender", "shared-tools"
@@ -226,7 +265,7 @@ def test_host_network_pods_name_only_the_node_they_sent(verify):
     pod = {
         "apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "namespace": namespace},
         "spec": {"nodeName": node, "terminationGracePeriodSeconds": 1, "hostNetwork": True, "dnsPolicy": "ClusterFirstWithHostNet", "containers": [
-            {"name": "otlp", "image": "curlimages/curl:8.24.0", "command": ["sh", "-c", forged_script(claims, namespace)]}]},
+            {"name": "otlp", "image": "curlimages/curl:8.24.0", "command": ["sh", "-c", forged_script(claims, namespace, trusted=True)]}]},
     }
 
     def nodes(case):
@@ -345,6 +384,12 @@ def firing(verify, alert):
         return [series["metric"] for series in json.load(response)["data"]["result"]]
 
 
+def collector_errors():
+    """The last errors and memory warnings in the logs of the daemon collectors."""
+    logs = kubectl("-n", "hostel", "logs", "daemonset/hostel-daemon-collector", "--all-pods", "--prefix", "--tail=-1")
+    return "\n".join([line[:1000] for line in logs.splitlines() if "\terror\t" in line or "Memory usage" in line][-20:])
+
+
 def test_lost_tenant_data_raises_alerts(verify):
     """The collectors' counters reach the platform backend, and the example alerts see the losses."""
     names = {p["metadata"]["name"] for p in pods("-n", "hostel", "-l", "app.kubernetes.io/component=opentelemetry-collector")}
@@ -371,7 +416,7 @@ def test_lost_tenant_data_raises_alerts(verify):
     wait_for(lambda: {a["signal"] for a in firing(verify, "HostelTenantWithoutDestination")} == {"logs", "metrics"}, "no alert for the tenant without a destination")
     # HostelBackendRefusesData may still hold from a run less than 10 minutes ago.
     for alert in ("HostelQueueFull", "HostelQueueFilling", "HostelCollectorShortOfMemory", "HostelCollectorMetricsMissing"):
-        assert firing(verify, alert) == [], alert
+        assert firing(verify, alert) == [], f"{alert}\n{collector_errors()}"
     try:
         kubectl("apply", "-f", "-", stdin=yaml.safe_dump(sender))
         wait_for(lambda: any(a["exporter"].startswith(lost) for a in firing(verify, "HostelBackendRefusesData")), "no alert for refused data")

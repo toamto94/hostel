@@ -445,6 +445,7 @@ def pipelines(**signals):
         ({**MONITORS, "collectors": {"daemon": {"presets": {"platformMetrics": {"enabled": False}}}}}, "exactly one collector"),
         ({**MONITORS, "collectors": {"daemon": {"targetAllocator": {"prometheusCR": {"serviceMonitorSelector": {}}}}}}, "cannot be combined with platformMonitors.enabled"),
         ({"platformMonitors": {"label": "no-value"}}, "platformMonitors/label"),
+        ({"platformDestination": {"trustedSenders": ["a:b"]}}, "platformDestination/trustedSenders/0"),
         ({"collectors": {"daemon": {"targetAllocator": {"prometheusCR": {"denyFSAccessThroughSMs": "yes"}}}}}, "denyFSAccessThroughSMs"),
     ],
 )
