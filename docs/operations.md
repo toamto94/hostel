@@ -386,9 +386,8 @@ on the node.
 | `exporter_enqueue_failed_*` | The queue is full and data was **dropped**. | Fix the backend, see [Backend outages and overload](overload.md). |
 | `receiver_refused_*` | The collector is short of memory. | See [Backend outages and overload](overload.md). |
 | `processor_filter_*` with `unattributed` in `filter` | Pushed data without a known pod was **dropped**. | See [Pushed data](#pushed-data-otlp). |
-| `processor_filter_*` with `filter/claimed-namespace-metrics` | An own scrape job or a monitor delivered metrics whose `namespace` label names a tenant, and they were **dropped**. | If the job may do that, see [Own scrape jobs](metrics.md#own-scrape-jobs). |
+| `processor_filter_*` with `filter/claimed-namespace-metrics` | Metrics whose `namespace` label names a tenant came from an own scrape job, a monitor or a pushing pod outside that tenant, and were **dropped**. | If a job may do that, see [Own scrape jobs](metrics.md#own-scrape-jobs). Otherwise rename the label in the app. |
 | `processor_filter_*` with `filter/old-events` | Normal after a restart: events that were already sent. | See [Kubernetes events](#kubernetes-events). |
-| `processor_filter_*` with `filter/pushed-label-metrics` | A pod outside the tenant namespaces pushed metrics whose `namespace` label names a tenant, and they were **dropped**. | Rename or remove the label in the app. |
 | `processor_filter_*` with exactly `filter/tenant-metrics`, `filter/tenant-logs`, `filter/platform-metrics` or `filter/platform-logs` | Normal in a collector that has only tenant or only platform destinations: it skips the other data. | Nothing. |
 
 ### 4. What does the collector log?

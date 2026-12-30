@@ -421,11 +421,11 @@ from this chart, i.e. own scrape jobs and the target allocator:
 - Labels of `target_info` become resource attributes and overwrite the namespace that
   the service discovery found, so `k8s.*` labels are removed from every series. For
   monitors, `protectMonitors` does the same.
-- `metrics/scraped` drops series whose `namespace` label names a tenant if the scraped
-  pod is not in a tenant namespace, or unknown. Without it, such a series would go to
-  that tenant. The receivers in `presets.tenantMetrics.trustedReceivers`, and those of
-  the chart that report on other namespaces, such as kube-state-metrics, skip this.
-Args: collector (modified), tenantNamespaceRegex.
+- `metrics/scraped` marks their data with `hostel.untrusted`, so that `applyTenantDecision`
+  does not use the `namespace` label of a series. The receivers in
+  `presets.tenantMetrics.trustedReceivers`, and those of the chart that report on other
+  namespaces, such as kube-state-metrics, skip this.
+Args: collector (modified).
 */}}
 {{- define "opentelemetry-kube-stack.collector.protectScrapedNamespace" -}}
 {{- $config := .collector.config }}
@@ -456,10 +456,8 @@ Args: collector (modified), tenantNamespaceRegex.
 {{- end }}
 {{- end }}
 {{- if $checked }}
-{{- $regex := include "opentelemetry-kube-stack.ottlString" .tenantNamespaceRegex }}
-{{- $filter := "filter/claimed-namespace-metrics" }}
-{{- $condition := printf "IsMatch(datapoint.attributes[\"namespace\"], \"%s\") and not IsMatch(resource.attributes[\"k8s.namespace.name\"], \"%s\")" $regex $regex }}
-{{- $_ := set $config "processors" (mustMergeOverwrite ($config.processors | default dict) (dict $filter (dict "error_mode" "propagate" "metric_conditions" (list (dict "conditions" (list $condition)))))) }}
+{{- $mark := "transform/untrusted-metrics" }}
+{{- $_ := set $config "processors" (mustMergeOverwrite ($config.processors | default dict) (dict $mark (dict "error_mode" "propagate" "metric_statements" (list (dict "context" "resource" "statements" (list "set(resource.attributes[\"hostel.untrusted\"], true)")))))) }}
 {{- $processors := list }}
 {{- range $processor := $pipeline.processors }}
 {{- if regexMatch "^memory_limiter(/|$)" $processor }}
@@ -467,7 +465,7 @@ Args: collector (modified), tenantNamespaceRegex.
 {{- end }}
 {{- end }}
 {{- $_ := set $config "connectors" (mustMergeOverwrite ($config.connectors | default dict) (dict "forward/scraped" dict)) }}
-{{- $_ := set $config.service.pipelines "metrics/scraped" (dict "receivers" $checked "processors" (append $processors $filter) "exporters" (list "forward/scraped")) }}
+{{- $_ := set $config.service.pipelines "metrics/scraped" (dict "receivers" $checked "processors" (append $processors $mark) "exporters" (list "forward/scraped")) }}
 {{- $_ := set $pipeline "receivers" (append $others "forward/scraped") }}
 {{- end }}
 {{- end }}
@@ -534,7 +532,7 @@ Args: collector, values (root values).
 {{- $nearMissRegex := include "opentelemetry-kube-stack.nearMissRegex" $values }}
 {{- $ownPipelines := keys (dig "service" "pipelines" dict $collector.config) | sortAlpha }}
 {{- if $regex }}
-{{- include "opentelemetry-kube-stack.collector.protectScrapedNamespace" (dict "collector" $collector "tenantNamespaceRegex" $regex) }}
+{{- include "opentelemetry-kube-stack.collector.protectScrapedNamespace" (dict "collector" $collector) }}
 {{- end }}
 {{- $platform := $values.platformDestination | default dict }}
 {{- $platformExporters := $platform.exporters | default dict }}
@@ -660,8 +658,8 @@ right after `k8s_attributes`, before all processors from the values.
   and drops the data of the other one.
 
 The Kubernetes-attributed resource namespace takes precedence over the metric `namespace`
-label, which only counts on scraped metrics, so data points cannot be routed into another
-tenant. Pushed data points that name a tenant there without belonging to it are dropped.
+label. The label only counts for trusted receivers, so nobody can send data into another
+tenant. Data points that name a tenant there without belonging to it are dropped.
 Inbound `hostel.*` attributes are discarded.
 Args: collector, signal, toPlatform, toTenants, tenantNamespaceSelector, tenantNamespaceRegex.
 */}}
@@ -686,7 +684,7 @@ Args: collector, signal, toPlatform, toTenants, tenantNamespaceSelector, tenantN
 
 {{- $statements := list (printf "delete_matching_keys(%s, \"^hostel\\\\.\")" $a) }}
 {{- if eq $signal "metrics" }}
-{{- $statements = append $statements (printf "set(%s[\"hostel.namespace\"], %s[\"namespace\"]) where IsMatch(%s[\"namespace\"], \"%s\") and not (%s)" $a $a $a $regex $pushed) }}
+{{- $statements = append $statements (printf "set(%s[\"hostel.namespace\"], %s[\"namespace\"]) where IsMatch(%s[\"namespace\"], \"%s\") and resource.attributes[\"hostel.untrusted\"] == nil and not (%s)" $a $a $a $regex $pushed) }}
 {{- end }}
 {{- $statements = append $statements (printf "set(%s[\"hostel.namespace\"], resource.attributes[\"k8s.namespace.name\"]) where IsMatch(resource.attributes[\"k8s.namespace.name\"], \"%s\")" $a $regex) }}
 {{- $hasTenantGroup := and (eq (dig "matchType" "prefix" .tenantNamespaceSelector) "regex") (regexMatch `\(\?P?<tenant>` .tenantNamespaceSelector.pattern) }}
@@ -699,14 +697,19 @@ Args: collector, signal, toPlatform, toTenants, tenantNamespaceSelector, tenantN
 {{- end }}
 {{- $transform := printf "transform/tenant-%s" $signal }}
 {{- $filter := printf "filter/%s-%s" $path $signal }}
-{{- $labelFilter := "filter/pushed-label-metrics" }}
+{{- $claimFilter := "filter/claimed-namespace-metrics" }}
 {{- $isPlatform := printf "%s[\"hostel.namespace\"] == nil" $a }}
 {{- /* error_mode propagate: data is rejected rather than passed on without a decision. */}}
-{{- $processors := dict $transform (dict "error_mode" "propagate" $s.statements (list (dict "context" $s.context "statements" $statements))) }}
+{{- $groups := list (dict "context" $s.context "statements" $statements) }}
+{{- $untrusted := or (has "forward/scraped" $base.receivers) (include "opentelemetry-kube-stack.receivesPushedData" $base.receivers) }}
+{{- if and (eq $signal "metrics") $untrusted }}
+{{- $groups = append $groups (dict "context" "resource" "statements" (list "delete_matching_keys(resource.attributes, \"^hostel\\\\.\")")) }}
+{{- end }}
+{{- $processors := dict $transform (dict "error_mode" "propagate" $s.statements $groups) }}
 {{- $decision := list $transform }}
-{{- if and .toPlatform (eq $signal "metrics") (include "opentelemetry-kube-stack.receivesPushedData" $base.receivers) }}
-{{- $_ := set $processors $labelFilter (dict "error_mode" "propagate" $s.conditions (list (dict "conditions" (list (printf "%s and IsMatch(%s[\"namespace\"], \"%s\")" $isPlatform $a $regex))))) }}
-{{- $decision = append $decision $labelFilter }}
+{{- if and (eq $signal "metrics") $untrusted }}
+{{- $_ := set $processors $claimFilter (dict "error_mode" "propagate" $s.conditions (list (dict "conditions" (list (printf "%s and IsMatch(%s[\"namespace\"], \"%s\")" $isPlatform $a $regex))))) }}
+{{- $decision = append $decision $claimFilter }}
 {{- end }}
 {{- if not (and .toPlatform .toTenants) }}
 {{- $_ := set $processors $filter (dict "error_mode" "propagate" $s.conditions (list (dict "conditions" (list (.toTenants | ternary $isPlatform (printf "not (%s)" $isPlatform)))))) }}

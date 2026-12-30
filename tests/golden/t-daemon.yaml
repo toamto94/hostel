@@ -135,16 +135,16 @@ extensions:
     lease_name: k8s.objects.receiver.opentelemetry.io
     lease_namespace: obs
 processors:
+  filter/claimed-namespace-metrics:
+    error_mode: propagate
+    metric_conditions:
+    - conditions:
+      - datapoint.attributes["hostel.namespace"] == nil and IsMatch(datapoint.attributes["namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")
   filter/old-events:
     error_mode: ignore
     log_conditions:
     - conditions:
       - scope.name == "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/k8sobjectsreceiver" and log.attributes["k8s.resource.name"] == "events" and IsMap(log.body) and log.body["type"] == "ADDED" and not (log.body["object"]["metadata"]["creationTimestamp"] != nil and log.body["object"]["metadata"]["creationTimestamp"] >= FormatTime(Now() - Duration("30s"), "%Y-%m-%dT%H:%M:%SZ")) and not (log.body["object"]["deprecatedLastTimestamp"] != nil and log.body["object"]["deprecatedLastTimestamp"] >= FormatTime(Now() - Duration("30s"), "%Y-%m-%dT%H:%M:%SZ")) and not (log.body["object"]["series"]["lastObservedTime"] != nil and log.body["object"]["series"]["lastObservedTime"] >= FormatTime(Now() - Duration("30s"), "%Y-%m-%dT%H:%M:%SZ"))
-  filter/pushed-label-metrics:
-    error_mode: propagate
-    metric_conditions:
-    - conditions:
-      - datapoint.attributes["hostel.namespace"] == nil and IsMatch(datapoint.attributes["namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")
   filter/tenant-unattributed-logs:
     error_mode: propagate
     log_conditions:
@@ -363,11 +363,14 @@ processors:
     - context: datapoint
       statements:
       - delete_matching_keys(datapoint.attributes, "^hostel\\.")
-      - set(datapoint.attributes["hostel.namespace"], datapoint.attributes["namespace"]) where IsMatch(datapoint.attributes["namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$") and not (otelcol.client.addr != nil and otelcol.client.addr != "")
+      - set(datapoint.attributes["hostel.namespace"], datapoint.attributes["namespace"]) where IsMatch(datapoint.attributes["namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$") and resource.attributes["hostel.untrusted"] == nil and not (otelcol.client.addr != nil and otelcol.client.addr != "")
       - set(datapoint.attributes["hostel.namespace"], resource.attributes["k8s.namespace.name"]) where IsMatch(resource.attributes["k8s.namespace.name"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")
       - set(datapoint.attributes["hostel.dc"], ExtractPatterns(datapoint.attributes["hostel.namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["dc"]) where datapoint.attributes["hostel.namespace"] != nil
       - set(datapoint.attributes["hostel.env"], ExtractPatterns(datapoint.attributes["hostel.namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["env"]) where datapoint.attributes["hostel.namespace"] != nil
       - set(datapoint.attributes["hostel.tenant"], ExtractPatterns(datapoint.attributes["hostel.namespace"], "^(?:(?P<tenant>id[0-9]{3})-.+-(?P<env>dev|prod|qa)-(?P<dc>dc1|dc2))$")["tenant"]) where datapoint.attributes["hostel.namespace"] != nil
+    - context: resource
+      statements:
+      - delete_matching_keys(resource.attributes, "^hostel\\.")
 receivers:
   k8s_objects:
     k8s_leader_elector: k8s_leader_elector/k8s_objects
@@ -669,7 +672,7 @@ service:
       - filter/tenant-unattributed-metrics
       - k8s_attributes
       - transform/tenant-metrics
-      - filter/pushed-label-metrics
+      - filter/claimed-namespace-metrics
       receivers:
       - otlp
       - prometheus/node_exporter

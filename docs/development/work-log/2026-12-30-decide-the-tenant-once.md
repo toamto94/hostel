@@ -15,7 +15,9 @@
 - `transform/tenant-*` now uses `error_mode: propagate`, because the platform path depends on
   it, too: data without a decision is rejected instead of passed on.
 - Pushed metrics from a platform pod whose `namespace` label names a tenant were dropped by
-  the two filters together. `filter/pushed-label-metrics` does that now and counts it.
+  the two filters together. `filter/claimed-namespace-metrics` does that now and counts it.
+  The same filter covers own scrape jobs: `metrics/scraped` only marks their data now, so the
+  rule is in one place.
 - Fewer Kubernetes watches: in the test values the `daemon` collector has 5 instead of 9
   `k8s_attributes` processors, and the `logs` collector 1 instead of 2. Each one watches the
   pods of its node.
