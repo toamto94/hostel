@@ -35,20 +35,37 @@ For your own jobs that report on other namespaces, see
 - Pod and namespace attributes set by the sender are replaced, and a `namespace` label on
   pushed metrics does not select a tenant.
 - A gateway that forwards data of other pods is seen as the sender of all of it.
-- **Data without a known pod is dropped**, because it may belong to a tenant. This affects
-  the first pushes of a new pod, and pushes from host-network pods or from outside the
-  cluster, unless they set `k8s.namespace.name` to a namespace that is not a tenant
-  namespace.
-- **A tenant can push forged data to the platform backend this way.** In the first moments
-  of a new pod, the collector does not know it yet. If the pod then claims a platform
-  namespace such as `kube-system`, its data arrives in the platform backend as if it came
-  from there. So don't trust the namespace of pushed data in the platform backend, for
-  example in alerts. Claiming the namespace of another tenant does not work.
+- **Data without a known pod is dropped**, whatever namespace it claims, because it may
+  belong to a tenant. This affects the first pushes of a new pod, and pushes from
+  host-network pods or from outside the cluster. To accept the latter two, see
+  [Trusted senders](#trusted-senders).
 - The collector counts dropped data in `otelcol_processor_filter_logs_filtered` and
   `otelcol_processor_filter_datapoints_filtered`, with a `filter` label containing
   `unattributed`.
-- Accepted data of senders without a known pod gets no node name, because the collector
-  cannot know their node. They can set `k8s.node.name` and `host.name` themselves.
+
+### Trusted senders
+
+A host-network pod has the address of its node, so the collector cannot tell which pod it is.
+The same goes for a machine outside the cluster. To accept their data, list their networks:
+
+```yaml
+platformDestination:
+  trustedSenders:
+    - 10.0.0.0/16  # e.g. the network of the nodes
+```
+
+- They must set `k8s.namespace.name` to the namespace that the data belongs to. Data that
+  names a tenant namespace, or none, is dropped. All other data goes to
+  `platformDestination`.
+- **Everyone in these networks can write any platform namespace.** With the network of the
+  nodes, that includes tenants whose pods may use the host network, so forbid that, for
+  example with Pod Security Admission (`baseline`).
+- **Never list the pod network.** A new tenant pod could then push forged platform data until
+  the collector knows it.
+- The collector must see the real address. If a load balancer or NAT is in between, it sees
+  that address instead.
+- Their data gets no node name, because the collector cannot know their node. They can set
+  `k8s.node.name` and `host.name` themselves.
 
 ## How the backend sees the tenant
 
