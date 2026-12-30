@@ -331,7 +331,7 @@ def start_daemon(rendered, otelcol, backend, kubernetes, tmp_path):
             config["receivers"]["otlp/trusted"]["protocols"]["http"]["endpoint"] = f"127.0.0.1:{trusted_port}"
             users = tmp_path / "htpasswd"
             users.write_text("edge:secret\nother:secret\n")
-            config["extensions"]["basicauth/push"]["htpasswd"]["file"] = str(users)
+            config["extensions"]["basic_auth/push"]["htpasswd"]["file"] = str(users)
         config["service"]["telemetry"] = {"metrics": {"readers": [
             {"pull": {"exporter": {"prometheus": {"host": "127.0.0.1", "port": telemetry}}}}
         ]}}

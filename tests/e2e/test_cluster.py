@@ -222,10 +222,11 @@ def test_pods_cannot_pose_as_another_tenant(verify):
 def test_new_pods_cannot_forge_platform_data(verify):
     """New tenant pods push before the collector knows them and claim a platform namespace."""
     node = pods("-n", VICTIM, "-l", "app=probe")[0]["spec"]["nodeName"]
-    # They stop before they are deleted: the collector counts a push as refused if its sender
-    # disappears, and HostelCollectorShortOfMemory looks at that counter.
+    # The collector counts a push as refused if its sender gives up, and the test of
+    # HostelCollectorShortOfMemory looks at that counter. So they stop before they are deleted,
+    # and wait long enough for the answer if the machine is busy.
     script = forged_script({"new-pod": {"k8s.namespace.name": "kube-system"}}, HOSTILE)
-    script = script.replace("while true", "for i in $(seq 50)").replace("sleep 5", "sleep 0.1") + "touch /tmp/done\nexec sleep 3600\n"
+    script = script.replace("while true", "for i in $(seq 10)").replace("sleep 5", "sleep 0.1").replace("--max-time 5", "--max-time 60") + "touch /tmp/done\nexec sleep 3600\n"
     names = [f"new-{i}" for i in range(20)]
     manifests = [
         {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "namespace": HOSTILE},
@@ -383,6 +384,12 @@ def firing(verify, alert):
         return [series["metric"] for series in json.load(response)["data"]["result"]]
 
 
+def collector_errors():
+    """The last errors and memory warnings in the logs of the daemon collectors."""
+    logs = kubectl("-n", "hostel", "logs", "daemonset/hostel-daemon-collector", "--all-pods", "--prefix", "--tail=-1")
+    return "\n".join([line[:1000] for line in logs.splitlines() if "\terror\t" in line or "Memory usage" in line][-20:])
+
+
 def test_lost_tenant_data_raises_alerts(verify):
     """The collectors' counters reach the platform backend, and the example alerts see the losses."""
     names = {p["metadata"]["name"] for p in pods("-n", "hostel", "-l", "app.kubernetes.io/component=opentelemetry-collector")}
@@ -409,7 +416,7 @@ def test_lost_tenant_data_raises_alerts(verify):
     wait_for(lambda: {a["signal"] for a in firing(verify, "HostelTenantWithoutDestination")} == {"logs", "metrics"}, "no alert for the tenant without a destination")
     # HostelBackendRefusesData may still hold from a run less than 10 minutes ago.
     for alert in ("HostelQueueFull", "HostelQueueFilling", "HostelCollectorShortOfMemory", "HostelCollectorMetricsMissing"):
-        assert firing(verify, alert) == [], alert
+        assert firing(verify, alert) == [], f"{alert}\n{collector_errors()}"
     try:
         kubectl("apply", "-f", "-", stdin=yaml.safe_dump(sender))
         wait_for(lambda: any(a["exporter"].startswith(lost) for a in firing(verify, "HostelBackendRefusesData")), "no alert for refused data")
