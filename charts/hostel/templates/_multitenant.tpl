@@ -379,18 +379,21 @@ attributes and never overwrites them, and a pod annotation can replace the
 namespace it extracts. So these processors run before all others:
 1. `transform/pushed-claims-*` removes every attribute that identifies a pod.
 2. `<k8s_attributes>/connection` sets the namespace from the client address only.
-3. `transform/pushed-namespace-*` accepts a claimed namespace if there is no known
-   pod (host network, outside the cluster) and its name is not that of a tenant. Tenants
-   found by label are recognized later, by `applyTenantDecision`.
-4. `filter/tenant-unattributed-*` drops and counts what still has no namespace, such
-   as the first pushes of a new pod. It runs before `resource_detection`, which adds
-   the collector's own namespace if the values override its `env` settings.
-5. `transform/pushed-node-*` runs after the last `resource_detection`, which adds the
-   collector's own node. Without a known pod, the sender can be on any node or on none,
-   so only the `host.*` and `k8s.node.*` attributes it sent itself stay. Steps 1 and 3
-   keep them as `mt.sender.*` until then.
+3. `filter/tenant-unattributed-*` drops and counts what has no namespace now, because
+   its sender is not a known pod: the first pushes of a new pod, host-network pods, and
+   senders outside the cluster. It runs before `resource_detection`, which adds the
+   collector's own namespace if the values override its `env` settings.
+Only with `trustedSenders` (networks in CIDR notation):
+- `transform/pushed-namespace-*` runs before step 3. It accepts a claimed namespace if
+  there is no known pod, the client address is in one of the networks, and its
+  name is not that of a tenant. Tenants found by label are recognized later, by
+  `applyTenantDecision`.
+- `transform/pushed-node-*` runs after the last `resource_detection`, which adds the
+  collector's own node. Without a known pod, the sender can be on any node or on none,
+  so only the `host.*` and `k8s.node.*` attributes it sent itself stay. The steps before
+  keep them as `mt.sender.*` until then.
 Not needed if all receivers only collect. Returns the new processor list. Args:
-collector, receivers, processors, signal, tenantNamespaceRegex.
+collector, receivers, processors, signal, tenantNamespaceRegex, trustedSenders.
 */}}
 {{- define "opentelemetry-kube-stack.collector.addPushedIdentity" -}}
 {{- $config := .collector.config }}
@@ -430,15 +433,21 @@ collector, receivers, processors, signal, tenantNamespaceRegex.
 {{- end }}
 {{- /* delete_matching_keys, because delete_key leaves the second of two equal keys. */}}
 {{- $claimsStatements := list
+  (printf "delete_matching_keys(resource.attributes, \"^(?:%s)$\")" (include "opentelemetry-kube-stack.ottlString" (join "|" $quoted)))
+}}
+{{- if .trustedSenders }}
+{{- $claimsStatements = concat (list
   "delete_matching_keys(resource.attributes, \"^mt\\\\.\")"
   "set(resource.attributes[\"mt.claimed\"], resource.attributes[\"k8s.namespace.name\"])"
   "set(resource.attributes[\"mt.sender.k8s.node.name\"], resource.attributes[\"k8s.node.name\"]) where resource.attributes[\"k8s.node.name\"] != nil"
-  (printf "delete_matching_keys(resource.attributes, \"^(?:%s)$\")" (include "opentelemetry-kube-stack.ottlString" (join "|" $quoted)))
-}}
-{{- $acceptClaim := "set(resource.attributes[\"k8s.namespace.name\"], resource.attributes[\"mt.claimed\"]) where resource.attributes[\"k8s.namespace.name\"] == nil" }}
-{{- if .tenantNamespaceRegex }}
-{{- $acceptClaim = printf "%s and not IsMatch(resource.attributes[\"mt.claimed\"], \"%s\")" $acceptClaim (include "opentelemetry-kube-stack.ottlString" .tenantNamespaceRegex) }}
+) $claimsStatements }}
 {{- end }}
+{{- $notTenant := "" }}
+{{- if .tenantNamespaceRegex }}
+{{- $notTenant = printf " and not IsMatch(resource.attributes[\"mt.claimed\"], \"%s\")" (include "opentelemetry-kube-stack.ottlString" .tenantNamespaceRegex) }}
+{{- end }}
+{{- $trusted := printf "IsInCIDR(otelcol.client.addr, %s)" (.trustedSenders | default list | toJson) }}
+{{- $acceptClaim := printf "set(resource.attributes[\"k8s.namespace.name\"], resource.attributes[\"mt.claimed\"]) where resource.attributes[\"k8s.namespace.name\"] == nil%s and %s" $notTenant $trusted }}
 {{- $namespaceStatements := list
   "set(resource.attributes[\"mt.no_pod\"], true) where resource.attributes[\"k8s.namespace.name\"] == nil"
   "replace_all_patterns(resource.attributes, \"key\", \"^((?:host|k8s\\\\.node)\\\\.)\", \"mt.sender.$$1\") where resource.attributes[\"mt.no_pod\"] == true"
@@ -465,12 +474,18 @@ collector, receivers, processors, signal, tenantNamespaceRegex.
 {{- $_ := set $config "processors" (mustMergeOverwrite ($config.processors | default dict) (dict
   $claims (dict "error_mode" "propagate" $s.statements (list (dict "context" "resource" "conditions" (list $pushed) "statements" $claimsStatements)))
   $connection $connectionConfig
-  $namespace (dict "error_mode" "propagate" $s.statements (list (dict "context" "resource" "conditions" (list $pushed) "statements" $namespaceStatements)))
   $filter (dict "error_mode" "propagate" $s.conditions (list (dict "conditions" (list (printf "resource.attributes[\"k8s.namespace.name\"] == nil and %s" $pushed)))))
+)) }}
+{{- if .trustedSenders }}
+{{- $_ := set $config "processors" (mustMergeOverwrite $config.processors (dict
+  $namespace (dict "error_mode" "propagate" $s.statements (list (dict "context" "resource" "conditions" (list $pushed) "statements" $namespaceStatements)))
   $node (dict "error_mode" "propagate" $s.statements (list (dict "context" "resource" "conditions" (list "resource.attributes[\"mt.no_pod\"] == true") "statements" $nodeStatements)))
 )) }}
 {{- $split := add1 $lastDetection | int }}
 {{- concat (list $claims $connection $namespace $filter) (slice .processors 0 $split) (list $node) (slice .processors $split) | toYaml }}
+{{- else }}
+{{- concat (list $claims $connection $filter) .processors | toYaml }}
+{{- end }}
 {{- end }}
 {{- end }}
 
@@ -637,7 +652,7 @@ Args: collector, values (root values).
 {{- end }}
 {{- $toTenants := and (dig "presets" (printf "tenant%s" (title $signal)) "enabled" false $collector) $hasDestinations }}
 {{- if or $toPlatform $toTenants }}
-{{- $_ := set $collector "config" (include "opentelemetry-kube-stack.collector.applyTenantDecision" (dict "collector" $collector "signal" $signal "toPlatform" $toPlatform "toTenants" $toTenants "tenantNamespaceSelector" $values.tenantNamespaceSelector "tenantNamespaceRegex" $regex "labels" $labels) | fromYaml) }}
+{{- $_ := set $collector "config" (include "opentelemetry-kube-stack.collector.applyTenantDecision" (dict "collector" $collector "signal" $signal "toPlatform" $toPlatform "toTenants" $toTenants "tenantNamespaceSelector" $values.tenantNamespaceSelector "tenantNamespaceRegex" $regex "labels" $labels "trustedSenders" ($toPlatform | ternary $platform.trustedSenders list)) | fromYaml) }}
 {{- end }}
 {{- if $toPlatform }}
 {{- $_ := set $collector "config" (include "opentelemetry-kube-stack.collector.applyPlatformConfig" (dict "collector" $collector "signal" $signal "exporters" $exporters "steps" $platform.processors "nearMissRegex" $nearMissRegex) | fromYaml) }}
@@ -729,7 +744,7 @@ Dropped and counted are:
   cannot tell whether it is a tenant, and tenant namespaces claimed by an unknown sender.
 - `filter/tenant-incomplete-*`: tenant data without a value for each label variable.
 Args: collector, signal, toPlatform, toTenants, tenantNamespaceSelector,
-tenantNamespaceRegex, labels.
+tenantNamespaceRegex, labels, trustedSenders.
 */}}
 {{- define "opentelemetry-kube-stack.collector.applyTenantDecision" -}}
 {{- $config := .collector.config }}
@@ -809,7 +824,10 @@ tenantNamespaceRegex, labels.
 {{- $decision = append $decision $filter }}
 {{- end }}
 {{- if $labels }}
-{{- $unknown := printf "resource.attributes[\"mt.no_pod\"] == true and %s == %s" $namespace $source | list }}
+{{- $unknown := list }}
+{{- if .trustedSenders }}
+{{- $unknown = append $unknown (printf "resource.attributes[\"mt.no_pod\"] == true and %s == %s" $namespace $source) }}
+{{- end }}
 {{- if $labels.tenant }}
 {{- $unknown = append $unknown (printf "%s and %s != nil and resource.attributes[\"hostel.source.known\"] == nil" $isPlatform $source) }}
 {{- if eq $signal "metrics" }}
@@ -821,9 +839,11 @@ tenantNamespaceRegex, labels.
 {{- $incomplete = append $incomplete (printf "%s != nil and (%s[\"hostel.%s\"] == nil or %s[\"hostel.%s\"] == \"\")" $namespace $a $name $a $name) }}
 {{- end }}
 {{- range $reason, $conditions := dict "unknown" $unknown "incomplete" $incomplete }}
+{{- if $conditions }}
 {{- $name := printf "filter/tenant-%s-%s" $reason $signal }}
 {{- $_ := set $processors $name (dict "error_mode" "propagate" $s.conditions (list (dict "conditions" $conditions))) }}
 {{- $decision = append $decision $name }}
+{{- end }}
 {{- end }}
 {{- $done := printf "transform/tenant-lookup-done-%s" $signal }}
 {{- $_ := set $processors $done (dict "error_mode" "propagate" $s.statements (list (dict "context" "resource" "statements" (list "delete_matching_keys(resource.attributes, \"^hostel\\\\.\")")))) }}
@@ -833,7 +853,7 @@ tenantNamespaceRegex, labels.
 
 {{- /* `addPushedIdentity` must not see the other `k8s_attributes` of the lookup. */}}
 {{- $placed := include "opentelemetry-kube-stack.insertAfterIdentity" (dict "processors" ($base.processors | default list) "insert" (list $transform)) | fromYamlArray }}
-{{- $placed = include "opentelemetry-kube-stack.collector.addPushedIdentity" (dict "collector" .collector "receivers" $base.receivers "processors" $placed "signal" $signal "tenantNamespaceRegex" $regex) | fromYamlArray }}
+{{- $placed = include "opentelemetry-kube-stack.collector.addPushedIdentity" (dict "collector" .collector "receivers" $base.receivers "processors" $placed "signal" $signal "tenantNamespaceRegex" $regex "trustedSenders" .trustedSenders) | fromYamlArray }}
 {{- if $labels }}
 {{- $decision = concat (include "opentelemetry-kube-stack.collector.addLabelLookup" (dict "collector" .collector "signal" $signal "labels" $labels) | fromYamlArray) $decision }}
 {{- end }}

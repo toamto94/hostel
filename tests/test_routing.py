@@ -405,8 +405,16 @@ def test_rejected_tenant_does_not_hold_up_others(start_daemon, backend):
     assert [name for name, _, _ in backend.received] == ["quiet"]
 
 
+@pytest.fixture(scope="session")
+def trusting(tmp_path_factory):
+    """Specs that trust the network of `UNKNOWN`."""
+    values = {"platformDestination": {"trustedSenders": ["192.0.2.0/24", "127.0.2.0/24"]}}
+    return collectors(helm_template(VALUES, values=values, tmp_path=tmp_path_factory.mktemp("trusting")))
+
+
+@pytest.mark.parametrize("trusted", [False, True])
 @pytest.mark.parametrize("signal", ["metrics", "logs"])
-def test_pushed_claims_do_not_change_the_tenant(start_daemon, backend, signal):
+def test_pushed_claims_do_not_change_the_tenant(start_daemon, backend, rendered, trusting, signal, trusted):
     """A pod cannot pose as a pod of another namespace, whatever it sends."""
     attacker, victim, platform, annotated = "127.0.1.1", "127.0.1.2", "127.0.1.3", "127.0.1.4"
     own = tenant("dev-dc1", "id003", "dev/dc1")
@@ -428,7 +436,8 @@ def test_pushed_claims_do_not_change_the_tenant(start_daemon, backend, signal):
         # No known pod: host network, outside the cluster, or a pod that just started.
         "unknown-claims-tenant": (UNKNOWN, {"k8s.namespace.name": DEV}, DROPPED),
         "unknown-claims-pod": (UNKNOWN, {"k8s.pod.uid": f"uid-{victim}"}, DROPPED),
-        "unknown-claims-platform": (UNKNOWN, {"k8s.namespace.name": "kube-system"}, PLATFORM),
+        "unknown-claims-platform": (UNKNOWN, {"k8s.namespace.name": "kube-system"}, PLATFORM if trusted else DROPPED),
+        "outside-trusted-networks": ("127.0.3.1", {"k8s.namespace.name": "kube-system"}, DROPPED),
         "unknown-claims-internal": (UNKNOWN, {"mt.claimed": "kube-system"}, DROPPED),
     }
     daemon = start_daemon([
@@ -436,7 +445,7 @@ def test_pushed_claims_do_not_change_the_tenant(start_daemon, backend, signal):
         pod(DEV, victim, name="victim"),
         pod("kube-system", platform),
         pod("id003-shop-dev-dc1", annotated, {"resource.opentelemetry.io/k8s.namespace.name": DEV}),
-    ])
+    ], trusting if trusted else rendered)
     for marker, (source, resource, _) in cases.items():
         push(daemon, signal, marker, source, resource)
     if signal == "metrics":  # an unverified platform claim does not make the label trusted
@@ -609,7 +618,7 @@ def test_scraped_metrics_are_split_by_namespace_label(rendered, otelcol, backend
 def test_unattributed_pushes_are_dropped_and_counted(start_daemon, backend):
     daemon = start_daemon([])
     for signal in ("logs", "metrics"):
-        push(daemon, signal, "unattributed", UNKNOWN)
+        push(daemon, signal, "unattributed", UNKNOWN, {"k8s.namespace.name": "kube-system"})
     with urllib.request.urlopen(f"http://127.0.0.1:{daemon.telemetry}/metrics", timeout=10) as response:
         metrics = response.read().decode()
     for signal, counter in (("logs", "logs"), ("metrics", "datapoints")):
@@ -710,8 +719,8 @@ NODE = {k: OWN[k] for k in ("k8s.node.name", "k8s.node.ip", "host.name", "k8s.cl
 
 
 @pytest.mark.parametrize("signal", ["metrics", "logs"])
-def test_pushed_data_never_gets_the_collectors_pod(start_daemon, backend, signal):
-    daemon = start_daemon([pod(DEV, "127.0.1.1")])
+def test_pushed_data_never_gets_the_collectors_pod(start_daemon, backend, trusting, signal):
+    daemon = start_daemon([pod(DEV, "127.0.1.1")], trusting)
     push(daemon, signal, "known", "127.0.1.1")
     push(daemon, signal, "unknown", UNKNOWN, {"k8s.namespace.name": "kube-system"})
     check_delivery(daemon, backend, {"known": tenant("dev-dc1", "id001", "dev/dc1"), "unknown": PLATFORM})
@@ -721,8 +730,8 @@ def test_pushed_data_never_gets_the_collectors_pod(start_daemon, backend, signal
 
 
 @pytest.mark.parametrize("signal", ["metrics", "logs"])
-def test_pushed_data_without_a_pod_names_only_the_node_it_sent(start_daemon, backend, signal):
-    """Host-network pods and senders outside the cluster do not get the node of the collector."""
+def test_pushed_data_without_a_pod_names_only_the_node_it_sent(start_daemon, backend, trusting, signal):
+    """Trusted host-network pods and senders outside the cluster do not get the node of the collector."""
     platform = {"k8s.namespace.name": "kube-system"}
     # marker: (attributes the sender sets, expected node attributes)
     cases = {
@@ -732,7 +741,7 @@ def test_pushed_data_without_a_pod_names_only_the_node_it_sent(start_daemon, bac
         "node-and-host": ({"k8s.node.name": "other", "host.name": "vm"}, {"k8s.node.name": "other", "host.name": "vm"}),
         "internal-attributes": ({"mt.sender.k8s.node.name": "other", "mt.no_pod": "true"}, {}),
     }
-    daemon = start_daemon([pod(DEV, "127.0.1.1")])
+    daemon = start_daemon([pod(DEV, "127.0.1.1")], trusting)
     for marker, (sent, _) in cases.items():
         push(daemon, signal, marker, UNKNOWN, {**platform, **sent})
     # A known pod cannot choose its node.
@@ -767,9 +776,9 @@ def test_container_logs_carry_their_own_pod(rendered, otelcol, backend, kubernet
     assert identity(backend, "gone") == {**NODE, "k8s.namespace.name": DEV, "k8s.pod.name": "gone"}
 
 
-def test_kubernetes_events_get_no_pod_or_node(start_daemon, backend):
+def test_kubernetes_events_get_no_pod_or_node(start_daemon, backend, trusting):
     """Pushes a log record with the scope of `k8s_objects`, which needs a real Kubernetes API."""
-    daemon = start_daemon([])
+    daemon = start_daemon([], trusting)
     scope = {"name": "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/k8sobjectsreceiver"}
     post(daemon.port, "logs", {"resourceLogs": [{
         "resource": {"attributes": attributes({"k8s.namespace.name": "kube-system"})},
@@ -780,7 +789,7 @@ def test_kubernetes_events_get_no_pod_or_node(start_daemon, backend):
     assert identity(backend, "event") == {"k8s.namespace.name": "kube-system", "k8s.cluster.name": "test", "k8s.pod.ip": UNKNOWN}
 
 
-def test_only_recent_kubernetes_events_are_repeated(start_daemon, backend):
+def test_only_recent_kubernetes_events_are_repeated(start_daemon, backend, trusting):
     """After a takeover, the receiver sends all events that still exist as ADDED (see docs/design.md)."""
     def otlp(value):
         if isinstance(value, dict):
@@ -802,7 +811,7 @@ def test_only_recent_kubernetes_events_are_repeated(start_daemon, backend):
         event("old", deprecatedLastTimestamp=times["old"]),
         event("old-series", deprecatedLastTimestamp=None, series={"lastObservedTime": micro["old"]}),
     ]
-    daemon = start_daemon([])
+    daemon = start_daemon([], trusting)
     scope = {"name": "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/k8sobjectsreceiver"}
     post(daemon.port, "logs", {"resourceLogs": [{
         "resource": {"attributes": attributes({"k8s.namespace.name": "kube-system"})},
@@ -877,7 +886,7 @@ def test_near_miss_pushed_data(near_miss, start_daemon, backend, signal):
         "tenant": ("127.0.1.2", {}, tenant("dev-dc1", "id001", "dev/dc1")),
         "platform": ("127.0.1.3", {}, PLATFORM),
         "near-miss-claims-platform": ("127.0.1.1", {"k8s.namespace.name": "kube-system"}, route),
-        "unknown-claims-near-miss": (UNKNOWN, {"k8s.namespace.name": NEAR_MISS}, route),
+        "unknown-claims-near-miss": (UNKNOWN, {"k8s.namespace.name": NEAR_MISS}, DROPPED),
     }
     daemon = start_daemon([pod(NEAR_MISS, "127.0.1.1"), pod(DEV, "127.0.1.2"), pod("kube-system", "127.0.1.3")], specs)
     for marker, (source, resource, _) in cases.items():
@@ -1051,9 +1060,13 @@ def test_labels_without_a_pattern(labels_only, otelcol, backend, kubernetes, tmp
     container_logs(labels_only, otelcol, backend, kubernetes, tmp_path, {"shop": SHOP, "kube-system": PLATFORM, DEV: PLATFORM, PROD: tenant("dev-dc1", "mallory", "dev/dc1"), "deleted": DROPPED})
 
 
+@pytest.mark.parametrize("trusted", [False, True])
 @pytest.mark.parametrize("signal", ["metrics", "logs"])
-def test_labels_route_pushed_data(labeled, start_daemon, backend, kubernetes, signal):
+def test_labels_route_pushed_data(labeled, start_daemon, backend, kubernetes, tmp_path, signal, trusted):
     kubernetes.namespaces = LABELED
+    if trusted:
+        values = {**label_values(), "platformDestination": {"trustedSenders": ["127.0.2.0/24"]}}
+        labeled = collectors(helm_template(VALUES, values=values, tmp_path=tmp_path))
     ips = pods_by_namespace(["shop", "kube-system", DEV, "incomplete", "env-only"])
     routes = {name: LABEL_ROUTES[name] for name in ips}
     # A pod cannot pass its data off as that of another tenant, whatever it sends.
@@ -1068,8 +1081,8 @@ def test_labels_route_pushed_data(labeled, start_daemon, backend, kubernetes, si
     # Platform data that names a tenant in its `namespace` label is dropped.
     if signal == "metrics":
         expected |= {"kube-system-forged": DROPPED, "env-only-forged": DROPPED}
-    # Senders without a known pod may only name namespaces that belong to no tenant.
-    for name, route in {"kube-system": PLATFORM, "shop": DROPPED, "incomplete": DROPPED, "missing": DROPPED}.items():
+    # Trusted senders without a known pod may only name namespaces that belong to no tenant.
+    for name, route in {"kube-system": PLATFORM if trusted else DROPPED, "shop": DROPPED, "incomplete": DROPPED, "missing": DROPPED}.items():
         push(daemon, signal, f"claims-{name}", UNKNOWN, {"k8s.namespace.name": name})
         expected[f"claims-{name}"] = route
     check_delivery(daemon, backend, expected)

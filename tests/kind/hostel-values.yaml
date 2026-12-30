@@ -14,6 +14,8 @@ tenantHeaders:
   X-Scope-OrgID: "{tenant}"
 # Platform data shares the prod backends under its own `platform` org.
 platformDestination:
+  # The nodes, in the usual range of Docker networks. The pod network 10.244.0.0/16 is not in it.
+  trustedSenders: [172.16.0.0/12]
   exporters:
     metrics:
       - name: mimir

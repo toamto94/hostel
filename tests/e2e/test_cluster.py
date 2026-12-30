@@ -215,6 +215,36 @@ def test_pods_cannot_pose_as_another_tenant(verify):
             kubectl("-n", namespace, "delete", "pod", pod_name, "--ignore-not-found", "--wait=false")
 
 
+def test_new_pods_cannot_forge_platform_data(verify):
+    """New tenant pods push before the collector knows them and claim a platform namespace."""
+    node = pods("-n", VICTIM, "-l", "app=probe")[0]["spec"]["nodeName"]
+    script = forged_script({"new-pod": {"k8s.namespace.name": "kube-system"}}, HOSTILE).replace("sleep 5", "sleep 0.1")
+    names = [f"new-{i}" for i in range(20)]
+    manifests = [
+        {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "namespace": HOSTILE},
+         "spec": {"nodeName": node, "terminationGracePeriodSeconds": 1, "containers": [
+             {"name": "otlp", "image": "curlimages/curl:8.24.0", "command": ["sh", "-c", script]}]}}
+        for name in names
+    ]
+    query = 'count by (probe_ns) (last_over_time(hostel_probe_forged{case="new-pod"}[$window]))'
+
+    def found(env, org):
+        return verify.namespaces("loki", env, org, "probe_ns", verify.probe_logs("forged-new-pod")) | verify.namespaces("mimir", env, org, "probe_ns", query)
+
+    try:
+        kubectl("apply", "-f", "-", stdin=yaml.safe_dump_all(manifests))
+        kubectl("-n", HOSTILE, "wait", "--for=condition=Ready", *(f"pod/{name}" for name in names), "--timeout=300s")
+        deadline = time.monotonic() + 180
+        while found("dev", "id002") != {HOSTILE}:
+            assert time.monotonic() < deadline, "no data from the new pods"
+            time.sleep(5)
+        kubectl("-n", HOSTILE, "delete", "pod", *names, "--wait=false")
+        time.sleep(15)  # forged data could arrive later than the pods' own data
+        assert found("prod", "platform") == set()
+    finally:
+        kubectl("-n", HOSTILE, "delete", "pod", *names, "--ignore-not-found", "--wait=false")
+
+
 def test_host_network_pods_name_only_the_node_they_sent(verify):
     """The collector does not know the sender, so it must not add its own node."""
     name, namespace = "host-sender", "shared-tools"

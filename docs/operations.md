@@ -389,7 +389,7 @@ on the node.
 | `processor_filter_*` with `unattributed` in `filter` | Pushed data without a known pod was **dropped**. | See [Pushed data](#pushed-data-otlp). |
 | `processor_filter_*` with `filter/claimed-namespace-metrics` | Metrics whose `namespace` label names a tenant came from an own scrape job, a monitor or a pushing pod outside that tenant, and were **dropped**. | If a job may do that, see [Own scrape jobs](metrics.md#own-scrape-jobs). Otherwise rename the label in the app. |
 | `processor_filter_*` with `filter/tenant-incomplete-*` | A tenant namespace has no value for a variable in `tenantNamespaceSelector.labels`. Its data was **dropped**. | Add the missing label to the namespace. |
-| `processor_filter_*` with `filter/tenant-unknown-*` | The collector does not know a namespace, for example because it was deleted, or a sender without a known pod named a tenant namespace. The data was **dropped**. | Normal in small numbers. Otherwise check that the collector may read namespaces. |
+| `processor_filter_*` with `filter/tenant-unknown-*` | The collector does not know a namespace, for example because it was deleted, or a sender in `trustedSenders` named a tenant namespace. The data was **dropped**. | Normal in small numbers. Otherwise check that the collector may read namespaces. |
 | `processor_filter_*` with `filter/old-events` | Normal after a restart: events that were already sent. | See [Kubernetes events](#kubernetes-events). |
 | `processor_filter_*` with exactly `filter/tenant-metrics`, `filter/tenant-logs`, `filter/platform-metrics` or `filter/platform-logs` | Normal in a collector that has only tenant or only platform destinations: it skips the other data. | Nothing. |
 
@@ -421,9 +421,9 @@ kind of data that is missing.
   They count as `unattributed`. If the counter keeps growing, it is one of the
   next two cases.
 - **Pods with `hostNetwork: true` and senders outside the cluster** cannot be tied
-  to a pod. They may only name a namespace that is not a tenant, in the resource
-  attribute `k8s.namespace.name`. Their data has no node name unless they set
-  `k8s.node.name` as well, for example from `spec.nodeName` through the downward API.
+  to a pod, so their data is dropped. To accept it, list their networks, see
+  [Trusted senders](routing.md#trusted-senders). They then set `k8s.namespace.name`
+  themselves, and `k8s.node.name`, for example from `spec.nodeName` through the downward API.
 - **A gateway or proxy in between** makes all data belong to the gateway's
   namespace. Let the applications send to hostel directly.
 - **Connections time out on some nodes.** The service only leads to the collector on

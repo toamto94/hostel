@@ -5,9 +5,21 @@ upstream opentelemetry-kube-stack chart (see NOTICE).
 
 ## hostel 0.3.0 to the next version
 
-No values change. All collectors restart. New: tenants can be recognized by
+No values are renamed. All collectors restart. New: tenants can be recognized by
 [labels of the namespace](../../docs/routing.md#tenants-by-namespace-label).
 
+- **Pushed data (OTLP) of senders without a known pod is now dropped**, also if it names a
+  namespace that is not a tenant. Until now a new tenant pod could do that and write into the
+  platform backends. This affects host-network pods and senders outside the cluster. To keep
+  their data, list their networks before the upgrade:
+
+  ```yaml
+  platformDestination:
+    trustedSenders: [10.0.0.0/16]  # e.g. the network of the nodes, never that of the pods
+  ```
+
+  To find them, look for pushed data in the platform backends that has a `k8s.pod.ip`, but no
+  `k8s.pod.name`.
 - Each collector now decides once which tenant data belongs to, in the pipelines
   `metrics/entry` and `logs/entry`. Dropped pushed data is therefore counted once, under
   `filter/tenant-unattributed-<signal>`. Adjust dashboards and alerts that use
