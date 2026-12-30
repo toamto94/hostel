@@ -70,4 +70,4 @@ jobs:
         run: |
           gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "hostel $VERSION" --generate-notes \
-            --notes "Chart: \`oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts/hostel\`, version \`$VERSION\`. See [Install and operate hostel](https://github.com/$GITHUB_REPOSITORY/blob/v$VERSION/docs/operations.md)."
+            --notes "Chart: \`oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts/hostel\`, version \`$VERSION\`. See [Install and operate hostel](https://github.com/$GITHUB_REPOSITORY/blob/v$VERSION/docs/operations.md) and, before an upgrade, the [upgrade notes](https://github.com/$GITHUB_REPOSITORY/blob/v$VERSION/charts/hostel/UPGRADING.md)."
